@@ -123,6 +123,8 @@
   /* 21/11/2026 : dossier sans numéro Kivia — seuls le titre, la tête et le champ à remplir restent visibles */
   #page-dossier.bloque-kivia > nav, #page-dossier.bloque-kivia > section.carte { display: none !important; }
   #page-dossier.bloque-alerte > nav, #page-dossier.bloque-alerte > section.carte { display: none !important; }
+  /* 21/11/2026 (correctif lot 8) : le corps du dossier (#etat-res) est masqué lui aussi tant que le choix d'alerte n'est pas fait */
+  #page-dossier.bloque-alerte #etat-res { display: none !important; }
 </style>
   <script src="https://connexion-omega.vercel.app/bandeau.js" defer></script>
 </head>
@@ -858,11 +860,21 @@ function compteurAlerteHtml(d) {
     + '<button class="sec" type="button" data-alerte="alerter">J\'alerte le notaire</button> <button class="sec" type="button" data-alerte="ne-pas-alerter">Je n\'alerte pas</button>'
     + '<p class="att" style="margin:8px 0 0">Le dossier s\'affiche une fois ce choix fait. Il est inscrit au journal.</p></div>';
 }
+// 21/11/2026 (correctif) : un motif trop court n'est plus abandonné en silence — il est redemandé avec un message ;
+// « Annuler » renvoie null et abandonne le geste.
+function motifObligatoire(question) {
+  for (;;) {
+    const m = window.prompt(question);
+    if (m === null) return null;
+    if (m.trim().length >= 5) return m.trim();
+    window.alert('Motif trop court : il faut 5 caractères au moins. Le choix n\'a pas été enregistré.');
+  }
+}
 async function compteurAlerterM(ref, d, geste, qui) {
   const a = compteurAlerteM(d), corps = { dossier: ref, qui, geste, infos: a.nouveaux.map((i) => ({ id: i.id, libelle: i.texte })) };
   if (geste === 'ne-pas-alerter') {
-    const m = window.prompt('Motif pour ne pas alerter le notaire (journalisé, obligatoire) :');
-    if (!m || m.trim().length < 5) return false; corps.motif = m.trim();
+    const m = motifObligatoire('Motif pour ne pas alerter le notaire (journalisé, obligatoire, 5 caractères au moins) :');
+    if (m === null) return false; corps.motif = m;
   }
   await posterDossier('compteur', corps);
   if (geste === 'alerter') {
@@ -880,8 +892,8 @@ async function compteurGesteM(ref, d, geste, info, qui) {
   const c = compteurDossier(d), i = info ? c.infos.find((x) => x.id === info) : null, corps = { dossier: ref, qui, geste, pourcentage: c.pc, graves: c.grave };
   if (info) { if (!i) return; corps.info = info; corps.libelle = i.texte; corps.grave = i.nature === 'grave'; }
   if (geste === 'valider' || geste === 'lever' || geste === 'lever-seuil') {
-    const m = window.prompt(geste === 'valider' ? 'Motif de la validation à la main (journalisé, obligatoire) :' : geste === 'lever' ? 'Motif de la levée de cette divergence (journalisé, obligatoire) :' : 'Motif de la levée du blocage (journalisé, obligatoire) :');
-    if (!m || m.trim().length < 5) return; corps.motif = m.trim();
+    const m = motifObligatoire(geste === 'valider' ? 'Motif de la validation à la main (journalisé, obligatoire, 5 caractères au moins) :' : geste === 'lever' ? 'Motif de la levée de cette divergence (journalisé, obligatoire, 5 caractères au moins) :' : 'Motif de la levée du blocage (journalisé, obligatoire, 5 caractères au moins) :');
+    if (m === null) return; corps.motif = m;
   }
   if (geste === 'refuser') {
     const n = window.prompt('Motif du refus :\n' + CPT_REFUS.map((t, k) => (k + 1) + ' — ' + t).join('\n') + '\n\nTapez 1, 2 ou 3, ou écrivez le motif :');
