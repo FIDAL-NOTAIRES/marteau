@@ -272,6 +272,70 @@ async function risques(res, corps) {
 }
 
 // =====================================================================
+// cartes par famille du rapport (08/12/2026, arbitrages de JFD du jour)
+// =====================================================================
+//
+// Le rapport fabrique ses cartes DANS LE NAVIGATEUR (fond IGN, couche de la
+// famille, contours REDPAR). Deux services seulement ici, sans nouvelle
+// fonction (plafond Hobby) :
+//   • ?relais=<adresse> : les images WMS et les zonages ne portent pas
+//     toujours l'en-tête qui permet de les dessiner dans un canevas puis de
+//     l'exporter ; on les relaie. LISTE FERMÉE d'hôtes publics, jamais une
+//     adresse quelconque (sinon la fonction servirait de relais ouvert).
+//   • ?dossier=<réf>&cartes=1 : les parcelles du périmètre (référence,
+//     commune, société, droit) et la situation XYLO par commune (famille 7),
+//     interrogée comme le fait l'analyse.
+const HOTES_RELAIS = new Set(['data.geopf.fr', 'mapsref.brgm.fr', 'apicarto.ign.fr', 'geo.api.gouv.fr']);
+
+async function relais(res, adresse) {
+  let u;
+  try { u = new URL(adresse); } catch { return res.status(400).json({ erreur: 'adresse illisible' }); }
+  if (u.protocol !== 'https:' || !HOTES_RELAIS.has(u.hostname)) return res.status(403).json({ erreur: 'hôte non autorisé' });
+  const ctl = new AbortController();
+  const minuterie = setTimeout(() => ctl.abort(), 20000);
+  try {
+    const r = await fetch(u.toString(), { signal: ctl.signal, headers: { Accept: 'image/png,image/jpeg,application/json,*/*' } });
+    const octets = Buffer.from(await r.arrayBuffer());
+    if (octets.length > 6_000_000) return res.status(413).json({ erreur: 'réponse trop lourde' });
+    res.setHeader('Content-Type', r.headers.get('content-type') || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.status(r.status).send(octets);
+  } catch (e) {
+    return res.status(502).json({ erreur: 'source injoignable : ' + e.message });
+  } finally { clearTimeout(minuterie); }
+}
+
+async function donneesCartes(res, ref) {
+  if (!ref) return res.status(400).json({ erreur: 'dossier requis' });
+  const sql = db();
+  const [d] = await sql`SELECT id, siren_tete FROM marteau_dossier WHERE reference = ${ref}`;
+  if (!d) return res.status(404).json({ erreur: `dossier ${ref} inconnu` });
+  const parcelles = await sql`
+    SELECT code_parcelle AS ref, commune_insee AS insee, commune_nom AS commune,
+           siren_proprietaire AS siren, droit
+      FROM marteau_parcelle
+     WHERE dossier_id = ${d.id} AND en_perimetre
+     ORDER BY commune_insee, code_parcelle
+  `;
+  const insees = [...new Set(parcelles.map((p) => p.insee))];
+  let xylo = null;
+  if (insees.length) {
+    const XYLO = process.env.XYLO_BASE || 'https://xylo-phi.vercel.app';
+    const ctl = new AbortController();
+    const minuterie = setTimeout(() => ctl.abort(), 8000);
+    try {
+      const r = await fetch(XYLO + '/api/situation', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ insee: insees }), signal: ctl.signal,
+      });
+      if (r.ok) xylo = (await r.json()).communes || null;
+    } catch (e) { console.error('[MARTEAU] cartes, XYLO injoignable :', e.message); }
+    finally { clearTimeout(minuterie); }
+  }
+  return res.status(200).json({ dossier: ref, siren_audite: d.siren_tete, parcelles, xylo });
+}
+
+// =====================================================================
 // Aiguillage
 // =====================================================================
 
@@ -282,6 +346,9 @@ export default async function handler(req, res) {
       if (String(q.liste ?? '') === '1') {
         return await lister(res, { clos: String(q.clos ?? '') === '1' });
       }
+      // 08/12/2026 — cartes par famille du rapport : relais d'images et données des parcelles
+      if (q.relais) return await relais(res, String(q.relais));
+      if (String(q.cartes ?? '') === '1') return await donneesCartes(res, String(q.dossier ?? '').trim());
       const ref = String(q.dossier ?? '').trim();
       if (!ref) return res.status(400).json({ erreur: 'dossier requis, ou liste=1' });
       return await lire(res, ref);
