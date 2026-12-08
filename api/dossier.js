@@ -925,6 +925,45 @@ async function lire(res, ref) {
       FROM marteau_journal WHERE dossier_id = ${d.id} AND quoi = 'analyse calculée'
   `;
 
+  // 08/12/2026 (arbitrage de JFD, vocal) — DOCUMENT DES ÉCARTS quand on relance un audit. La référence est la dernière
+  // analyse faite un JOUR ANTÉRIEUR à la dernière (plusieurs actualisations le même jour ne font qu'un audit) ; on
+  // compare les voyants (apparus, disparus, changés de couleur) et on liste les pièces reçues depuis.
+  const ecarts = await (async () => {
+    const analyses = await sql`
+      SELECT le, detail FROM marteau_journal
+       WHERE dossier_id = ${d.id} AND quoi = 'analyse calculée'
+       ORDER BY id DESC LIMIT 200`;
+    if (analyses.length < 2) return { disponible: false, motif: 'premier_audit' };
+    const jour = (x) => new Date(x).toLocaleDateString('fr-CA', { timeZone: 'Europe/Paris' });
+    const dernier = analyses[0], ref = analyses.find((a) => jour(a.le) < jour(dernier.le));
+    if (!ref) return { disponible: false, motif: 'meme_jour' };
+    const etatDe = (a) => (a.detail && Array.isArray(a.detail.etat) ? a.detail.etat : null);
+    if (!etatDe(dernier) || !etatDe(ref)) return { disponible: false, motif: 'etat_non_garde', depuis: ref.le };
+    const pireDe = (etat) => {
+      const m = new Map();
+      etat.forEach((v) => { const x = m.get(v.k); if (!x || ORDRE[v.c] > ORDRE[x]) m.set(v.k, v.c); });
+      return m;
+    };
+    const avant = pireDe(etatDe(ref)), apres = pireDe(etatDe(dernier));
+    const libs = new Map((await sql`SELECT famille, code, libelle FROM marteau_voyant_ref`).map((r) => [r.famille + '.' + r.code, r]));
+    const lignes = [];
+    new Set([...avant.keys(), ...apres.keys()]).forEach((k) => {
+      const a = avant.get(k) || null, b = apres.get(k) || null;
+      if (a === b) return;
+      const r = libs.get(k) || {};
+      const sens = !a ? 'apparu' : !b ? 'disparu' : ORDRE[b] > ORDRE[a] ? 'aggrave' : 'ameliore';
+      lignes.push({ famille: r.famille ?? Number(k.split('.')[0]), voyant: r.code ?? k.split('.')[1], libelle: r.libelle || k, avant: a, apres: b, sens });
+    });
+    const RANG_SENS = { aggrave: 0, apparu: 1, ameliore: 2, disparu: 3 };
+    lignes.sort((x, y) => RANG_SENS[x.sens] - RANG_SENS[y.sens] || x.famille - y.famille);
+    const recues = await sql`
+      SELECT libelle, code_doc, depose_le FROM marteau_piece
+       WHERE dossier_id = ${d.id} AND depose_le IS NOT NULL AND depose_le > ${ref.le}
+       ORDER BY depose_le`;
+    return { disponible: true, depuis: ref.le, au: dernier.le, voyants: lignes,
+      pieces_recues: recues.map((x) => ({ libelle: x.libelle, code: x.code_doc, le: x.depose_le })) };
+  })().catch((e) => { console.error('[MARTEAU] écarts', e); return { disponible: false, motif: 'erreur' }; });
+
   return res.status(200).json({
     dossier: {
       reference: d.reference, siren: d.siren_tete, denomination: d.denomination_tete,
@@ -959,6 +998,7 @@ async function lire(res, ref) {
     reserves,
     registre,
     appels,
+    ecarts,   // 08/12/2026 — document des écarts depuis le dernier audit
     journal: {
       lignes: journal.reverse(),
       chaine: ruptures.length ? { etat: 'ROMPUE', ruptures } : { etat: 'intègre' },
