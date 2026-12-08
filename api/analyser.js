@@ -809,7 +809,12 @@ export default async function handler(req, res) {
       demandables += 1;
     }
 
+    // 08/12/2026 (arbitrage de JFD, vocal) — DOCUMENT DES ÉCARTS : l'état des voyants est gardé au journal à chaque analyse,
+    // pour que le rapport d'un audit relancé dise « ce qui a changé depuis le dernier audit ». Le journal étant chaîné,
+    // cette trace ne peut pas être réécrite après coup.
+    const etat = voyants.filter((v) => PHRASES[v.code]).map((v) => ({ k: PHRASES[v.code].famille + '.' + PHRASES[v.code].voyant, c: PHRASES[v.code].couleur, p: v.code }));
     await journaliser(d.id, String(qui).trim().toUpperCase(), 'analyse calculée', {
+      etat,
       pieces_demandables: demandables,
       voyants: voyants.length, ...parCouleur,
       // La ventilation part au journal : un audit doit pouvoir dire, après
