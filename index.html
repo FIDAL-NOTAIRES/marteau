@@ -437,6 +437,9 @@
    - organigramme : toutes les sociétés, y compris cessées et absorbées
      (arbitrage du 10/09), sans pourcentage de détention.
    Les plans par famille viendront dans une version suivante.
+   08/12/2026 (v2.0, reprise de VITIS) : logo réuni en garde, page « Executive summary » (verdict, trois
+   points les plus lourds avec « Pour l'opération », ce qui manque encore pour conclure), sommaire cliquable
+   (liens sans numéro de page), signets sur chaque partie et chaque famille, version anglaise (tables fixes).
    ========================================================================== */
 (function (racine) {
   'use strict';
@@ -462,39 +465,292 @@
   const dateFr = (x) => (x ? new Date(x).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) : '—');
   const nombre = (x) => Number(x || 0).toLocaleString('fr-FR');
 
+  /* ---------- 08/12/2026 — VERSION ANGLAISE DU RAPPORT (reprise de VITIS, envois 143 à 145) ----------
+     Méthode retenue par JFD pour VITIS (07/12, option A) : table de traduction FIXE et relue, jamais de
+     traduction automatique à chaque rapport. Les termes de droit français restent en français, avec une
+     courte explication anglaise à leur PREMIÈRE occurrence (GLOSS_EN). Une phrase dont le code n'a pas de
+     traduction reste en français : elle se voit à la relecture, elle ne disparaît pas. */
+  const FAM_EN = {
+    1: 'Identity of the audited companies', 2: 'Identification and description of the property', 3: 'Ownership',
+    4: 'Organisation of the property complex', 5: 'Charges, mortgages and easements', 6: 'Planning and permits',
+    7: 'Technical surveys', 8: 'Environmental situation', 9: 'Occupancy and current contracts', 10: 'Taxation',
+  };
+  const VOY_EN = {
+    identite: 'Identity and registration', rbe: 'Beneficial ownership consistency (holding / subsidiaries)',
+    designation: 'Description and cross-check', origine: 'Chain of title', cadastre_pf: 'Cadastre / land registry discrepancy',
+    regime: 'Legal regime of the complex', gestion: 'Management alerts', inscriptions: 'Registered charges and loans',
+    servitudes: 'Easements and access', nature_droit: 'Nature of the right held', autorisations: 'Planning permits',
+    zone: 'Zoning and development area', usage: 'Use and authorised purpose', assurance: 'Construction insurance',
+    diagnostics: 'Technical survey file', risques: 'Risks and pollution', bati: 'Dangerous or unfit building orders',
+    exploitation: 'Occupancy and leases', contrats: 'Current contracts', actif: 'Tax regime of the asset', cession: 'Tax regime of the sale',
+  };
+  const NOTE_EN = {
+    1: 'The sale of a real estate asset requires that the seller is indeed who it claims to be and has the capacity to dispose of the property. This first check compares the company named in the title deed with the company actually registered, examines its legal form, registered office and legal representation, and makes sure that no pending proceedings or formalities affect its power to sell. It also constitutes the identification due diligence required under anti-money-laundering rules.',
+    2: 'A deed can only relate to a precisely described property. This family establishes the description from the title deed, the only binding document, and then cross-checks it against the available public data in order to bring out any differences in nature, area or plot references. The cadastral map is for information only and is not binding: it is used for cross-checking, never as the basis of the description. No difference noted here is in itself an obstacle; it calls for an explanation before drafting.',
+    3: 'The security of the acquisition rests on the continuity of the ownership right. The chain of title is therefore examined over the last thirty years, the period after which acquisitive prescription cures defects affecting earlier titles. This review checks that each transfer was duly recorded at the land registry and that no gap remains in the chain. Any discrepancy between the owner shown in the cadastre and the owner resulting from the title deed is also noted: it does not affect ownership, but it sheds light on local taxation and reveals recent transfers.',
+    4: 'Where the property forms part of a wider complex — co-ownership (copropriété), volume division, owners’ association — its enjoyment and transferability depend on collective rules that do not appear in the title deed. This family examines the applicable regime, what the seller owes to the body of owners, and the decisions already voted whose cost will pass to the buyer. The documents are held only by the seller or the managing agent (syndic): the review remains open until they are provided.',
+    5: 'The property must be transferred free of any undisclosed charge, and it must have access. This family examines the charges registered against the property and how they will be released, the easements burdening or benefiting it, the clauses of current loans that may be affected by the sale, and the exact nature of the right held by the audited company, which is not always full ownership. Access is assessed over all contiguous plots belonging to the same owner, not plot by plot.',
+    6: 'A building must have been authorised, and its actual use must correspond to the authorised purpose. This family brings together the permits granted on the property, the rules specific to the zone in which it lies, the consistency of the observed use with the declared purpose, and the insurance guarantees attached to recent works. An unresolved irregularity exposes the buyer, as the limitation period in planning matters does not cover every situation.',
+    7: 'The seller owes the buyer technical information on the condition of the property, the extent of which determines the scope of its warranty. The list of surveys required is not the same for every property: it depends on the use resulting from the title deed and the permits, and on the position of the property under the applicable prefectoral orders. The surveys themselves can only be carried out by a professional instructed by the seller: this family remains open until they are received, and the fact that it is open is not an anomaly.',
+    8: 'The position of the property with regard to natural, mining and technological risks, and the condition of the soil, must by law be disclosed to the buyer. This family brings together the checks made by the notary’s office from public databases, together with the administrative constraints affecting the building itself. These checks do not replace the risk statement (état des risques) that the seller must provide: they are used to cross-check it, and any discrepancy between the two calls for an explanation.',
+    9: 'The sale of an occupied property transfers to the buyer the rights of the occupants and the contracts attached to the building. This family examines on what basis the property is occupied, whether that basis is transferable, and which commitments as to term or notice will follow the property. Some rights are granted in consideration of the person of their holder and are not transferable: their fate must be settled before the sale, not discovered afterwards.',
+    10: 'The tax cost of the transaction is determined at two levels: the regime under which the asset was acquired and held, which can be read in the title deeds, and the regime applicable to the sale, which depends on the status of the seller. This family brings together the elements needed to anticipate that cost, and the undertakings given at the time of acquisition whose non-performance would expose the seller to a tax reassessment. It makes no calculation: it identifies what will have to be taken into account in setting the net price to the seller.',
+  };
+  const PHRASES_EN = {
+    identite_canard: "The identity of the owning company has been checked against the Kbis extract obtained by the notary’s office and the data of the national business register. Name, SIREN, legal form, registered office and legal representation are consistent.",
+    identite_attente: "The identity check of the company is in progress, pending receipt of the Kbis extract requested by the notary’s office on {date}.",
+    identite_a_solliciter: "The identity check of the company is in progress, pending the Kbis extract, to be obtained by the notary’s office.",
+    identite_procedure: "The Kbis extract shows pending proceedings or a pending formality — {precision} — whose effect on the company’s capacity to dispose of the property remains to be analysed.",
+    identite_procedure_collective: "The BODACC publishes insolvency proceedings opened against the audited company — {precision}. Its capacity to dispose of the property on its own is in question: the transaction requires checking the status of the proceedings and the powers of the appointed officers.",
+    identite_discordance: "A discrepancy is noted between the company named as owner in the title deed and the company registered under SIREN {siren}.",
+    identite_cessee: "The audited company is recorded as ceased in the national business register. Its capacity to dispose of the property is in question: the transaction requires identifying its successor entity and checking that the transfer of ownership has been recorded.",
+    identite_absorbee: "The audited company was struck off following a merger; the BODACC names {absorbante} (SIREN {siren}) as the absorbing company.",
+    identite_denominations: "The company has been published under {nombre} successive name(s) in the BODACC — {denominations}. Each must be searched in the land registry: properties may still be recorded under an earlier name.",
+    rbe_canard: "The beneficial owners declared by the parent company are identical to those declared by the end companies of the scope.",
+    rbe_divergence: "The beneficial owners declared by the parent company differ from those declared by {societe}: a branch of the scope may not have been identified.",
+    designation_canard: "The description of the property follows the title deed, cross-checked against cadastral data and the national buildings database, with no discrepancy noted.",
+    designation_attente_titre: "The description is based on cadastral data only — {parcelles} plot(s) in {communes} municipality(ies), {contenance} — pending receipt of the title deed for cross-checking.",
+    designation_divergence: "The description in the title deed differs from the cadastral data — {precision} — and this difference is not explained at this stage.",
+    designation_muette: "The description could not be cross-checked, as the cadastral service or the national buildings database had not responded at the date this audit was generated.",
+    designation_mouvement_cadastral: "According to the cadastral records, {nombre} plot(s) of the audited company result from a cadastral change (division, merger or re-survey) within the last thirty years — {detail}. It should be checked that the title deed refers to these plots under their current reference, the état hypothécaire being conclusive as to their lineage.",
+    designation_perimetre_elargi: "The scope examined also includes {autres} plot(s) recorded in the name of one or more other legal entities — {detail}. These plots are not part of the description of the audited company’s property: they were brought into the scope through links found in the BODACC, and the transfer of ownership remains to be checked plot by plot in the land registry.",
+    propriete_canard: "The chain of title has been checked over the last thirty years. The audited company owns the property under a deed dated {date}, recorded at the land registry.",
+    propriete_attente: "The review of the chain of title is in progress, pending receipt of the title deed and the result of the thirty-year search.",
+    propriete_discontinuite: "The chain of title shows a gap — {precision} — whose regularisation remains to be examined.",
+    propriete_sans_titre: "The audited company does not produce a recorded title deed to the property.",
+    cadastre_pf_divergence: "The owner shown in the cadastre differs from the owner resulting from the title deed; this does not affect ownership but may have an impact on local taxation.",
+    organisation_attente: "The review is in progress, pending the co-ownership regulations, the division schedule (état descriptif de division) and the minutes of the general meetings for the last three financial years.",
+    organisation_canard: "The documents of the property complex have been examined. Nothing affects the enjoyment or transferability of the unit.",
+    organisation_gestion: "The co-ownership documents show {precision}: works voted but not yet called, unpaid service charges or proceedings brought against the owners’ association, the cost of which may follow the unit.",
+    organisation_regime_incertain: "The legal regime of the property complex is uncertain — {precision} — and the description of the property sold must be made reliable.",
+    organisation_discordance: "The seller does not appear as co-owner of the unit in the co-ownership documents provided, which is inconsistent with the title deed.",
+    hypo_attente: "The review is in progress, pending receipt of the état hypothécaire requested on {date} and of copies of the current loan agreements.",
+    hypo_a_solliciter: "The review is in progress; the état hypothécaire is to be requested by the notary’s office, and copies of the current loan agreements are awaited from the client.",
+    hypo_canard: "The état hypothécaire shows no charge registered against the property. The easements noted in the title deed do not prevent the transaction and the property has direct access to the public highway.",
+    hypo_inscriptions: "The état hypothécaire shows registered charges — {precision} — whose release or repayment remains to be arranged.",
+    hypo_exigibilite: "The loan agreement contains an acceleration clause in the event of a sale of the property.",
+    nature_droit_orange: "The audited company holds only an occupation right or a dismembered right in rem over {parcelles} plot(s) — right codes {codes} — and not full ownership. The exact nature of this right and whether it can be transferred must be established from the title deed.",
+    nature_droit_canard: "According to cadastral data, the audited company is the full owner of all the plots in the scope.",
+    enclave_carmin: "The property is landlocked: the land unit formed by the contiguous plots belonging to the seller has no access to the public highway, and no right of way has been granted by deed.",
+    urba_attente: "The check of planning permits is in progress, pending the reply of the municipality contacted on {date}.",
+    urba_a_solliciter: "The check of planning permits is in progress; the municipality is to be contacted.",
+    urba_canard: "The planning permits have been confirmed by the municipality. The existing buildings are covered and the observed use is consistent with the authorised purpose.",
+    urba_sitadel: "A permit appears in the Sitadel database — {precision} — without confirmation from the municipality; its link to the plot, made by geographical matching, remains to be checked.",
+    urba_releve: "The following permits appear in the Sitadel database of planning permits granted since 2013, consulted on {date}: {detail}. For each, the declaration of completion and the certificate of conformity of the works are requested from the client and the municipality.",
+    urba_aucune: "No planning permit appears in the Sitadel database since 2013 for the plots of the property ({perimetre}), consulted on {date}. Earlier permits and those not recorded in this database remain to be obtained from the municipality.",
+    urba_sans_autorisation: "Buildings are present without any permit found in the Sitadel database — {detail}. Earlier permits are requested from the municipality.",
+    urba_emprise_ecart: "The built footprint recorded by the IGN exceeds that of the cadastral map by more than 5% — {detail}. A building or extension not declared to the cadastre is possible and should be compared with the planning permits.",
+    urba_releve_impossible: "The planning permits granted could not be retrieved — {raison}. Their list is requested from the municipality.",
+    urba_surface: "The floor area resulting from the planning permits differs from the area stated in the description in the title deed, with no explanation at this stage.",
+    urba_usage_carmin: "The observed use of the property differs from the purpose set by the planning permit.",
+    zone_attente: "The check of whether the property lies within a subdivision (lotissement) or a joint development zone (ZAC) is in progress with the municipality.",
+    zone_urbanisme: "The planning position of the property was read on the Géoportail de l'urbanisme on {date}: {detail}. The consistency of the use of the property with this zoning remains to be checked against the title deed; inclusion in a subdivision, which this database does not record, remains to be checked with the municipality.",
+    zone_non_verifie: "The planning position of the property could not be retrieved — {raison}. Inclusion in a subdivision or a joint development zone remains to be checked with the municipality.",
+    zone_cahier: "The property lies within a subdivision or joint development zone whose specifications (cahier des charges) have not been provided.",
+    assurance_attente: "Works requiring a permit have been found within the last ten years. Evidence of dommages-ouvrage insurance and ten-year liability (décennale) insurance is awaited.",
+    assurance_non_verifie: "The works carried out on the property have not yet been researched by the notary’s office — {raison}. Evidence of dommages-ouvrage and ten-year liability (décennale) insurance is awaited from the client for works of the last ten years.",
+    assurance_aucun_releve: "No planning permit less than ten years old was found in the Sitadel database on {date}. As works exempt from permits or not declared do not appear there, evidence of dommages-ouvrage and ten-year liability (décennale) insurance is still requested from the client for works of the last ten years.",
+    assurance_canard: "No works requiring a permit have been found within the last ten years.",
+    assurance_orange: "Works likely to fall under the ten-year liability guarantee have been carried out without any insurance certificate being produced.",
+    diag_dpe_trouve: "The ADEME database shows an energy performance certificate (DPE) issued on {date}, with rating {etiquette}. The document itself is awaited from the client.",
+    diag_dpe_muet: "The ADEME database contains no energy performance certificate (DPE) for this property. The client is asked whether a surveyor has already been instructed.",
+    diag_liste: "Surveys required: {liste}.",
+    diag_arretes_aucun: "Termites and dry rot: {communes} — not covered by any prefectoral order, checked on {date}.",
+    diag_arretes_non_verifie: "Termites and dry rot: the position under prefectoral orders could not be checked, as the orders database did not respond; it will be checked at the next update of the file.",
+    diag_canard: "The technical survey file has been received and examined, with no anomaly affecting the transaction.",
+    diag_carmin: "The surveys received reveal an anomaly requiring prior treatment — {precision}.",
+    env_canard: "The checks made by the notary’s office from the public databases consulted on {date} are consistent with the risk statement provided by the client.",
+    env_attente_client: "The checks have been made by the notary’s office. The client’s risk statement is awaited for cross-checking.",
+    env_non_verifie: "The notary’s office has not yet carried out its checks on the public databases for this file — {raison}. The client’s risk statement is awaited.",
+    env_divergence: "The risk statement provided by the client differs from the checks made by the notary’s office — {precision}.",
+    env_ppr: "The property lies within the boundary of a risk prevention plan (PPR) — {precision} — whose requirements remain to be analysed.",
+    env_sol: "A former industrial activity is recorded on the plot or in its immediate vicinity, and no soil survey has been carried out.",
+    env_sols_concerne: "The property is affected by the contaminated sites and soils regime — {precision}.",
+    env_partiel: "The checks of the notary’s office on the public databases are incomplete — {precision}. The client’s risk statement is awaited.",
+    env_gpu_divergence: "The Géoportail de l'urbanisme and the databases queried directly do not say the same thing — {precision}. The point must be checked with the municipality before either version is relied on.",
+    env_zone_rouge: "The plot lies in the red zone of the risk prevention plan — {precision} — entailing a ban on building or heavy requirements.",
+    bati_carmin: "The building is subject to a current order relating to a dangerous or unfit building.",
+    exploit_attente: "The review of occupancy is in progress, pending the current leases and the tenancy schedule.",
+    exploit_canard: "The leases have been examined. The SIRENE register shows no establishment registered at the address that would be missing from the tenancy schedule.",
+    exploit_sirene: "An establishment is registered at the address of the property but does not appear in the tenancy schedule — {precision}.",
+    exploit_sans_titre: "The property is occupied without any right, or a lease clause prevents the sale.",
+    exploit_titularite: "The lease was granted in consideration of the person of the tenant — approval or non-assignment clause — so that it cannot be transferred without the landlord’s consent or may be terminated in the event of a sale.",
+    bail_lu: "Lease read — {precision}. Cross-checking with the client’s tenancy schedule remains to be done.",
+    bail_partiel: "Lease read in part — {precision}; to be checked against the document.",
+    bail_echu: "Lease expired — {precision}: the lease continues by tacit extension or has been renewed; the position is to be checked.",
+    bail_preference: "Possible pre-emption right of the tenant, as the lease refers to a right of first refusal or to article L. 145-46-1 of the French Commercial Code — {precision}.",
+    bail_preference_confirmee: "Tenant’s right of first refusal confirmed on reading the lease — {precision}.",
+    bail_controle: "Change-of-control clause found in the lease — {precision}: a sale of the shares could give the tenant a right to terminate; the clause is to be analysed.",
+    quittance_conforme: "The rent invoiced matches the lease rent indexed by its index — {precision}.",
+    quittance_ecart: "The rent invoiced does not match the lease rent indexed by its index — {precision}. The difference is to be explained.",
+    quittance_non_calculee: "The indexed rent could not be calculated — {precision}; the comparison with the rent receipt remains to be made.",
+    quittance_lue: "Rent receipt or demand read — {precision}.",
+    assur_conforme: "The building insurance certificate has been read: it is issued in the name of the company, covers the properties in the file and is in force — {precision}.",
+    assur_a_reprendre: "The building insurance needs to be reviewed — {precision}. An up-to-date certificate covering all the properties is to be obtained from the client.",
+    assur_autre_nom: "The building insurance certificate is issued in the name of a person other than the company — {precision}. Cover of the properties by the company is not evidenced.",
+    assur_partielle: "The building insurance certificate has been read only in part — {precision}; to be checked against the document.",
+    contrats_attente: "The contracts attached to the building — management, maintenance, energy supply, subscriptions — are awaited from the client.",
+    contrats_canard: "The contracts attached to the building have been examined. No clause prevents the sale and no term commitment needs to be taken over.",
+    contrats_orange: "Some contracts attached to the building carry a minimum term or a termination notice to be dealt with before the sale — {precision}.",
+    fisc_actif_attente: "The review of the tax regime of the asset is in progress, pending the acquisition deeds and the fixed-asset schedule.",
+    fisc_actif_canard: "The tax regime applicable to the asset has been examined in the light of the title deeds, with nothing calling for a reservation.",
+    fisc_actif_regime: "The property was acquired under a regime — {precision} — whose consequences on a sale remain to be examined.",
+    fisc_engagement: "The acquisition deed contains an undertaking to build given on {date}, whose performance within the time limit is not established, exposing the seller to a reassessment of transfer duties.",
+    fisc_tresor: "The état hypothécaire shows a statutory mortgage registered in favour of the Treasury, revealing a tax debt whose settlement remains to be examined.",
+    fisc_taxe_fonciere: "Property tax (taxe foncière) is paid on only part of the plots making up the asset, or on a basis that does not take the existing buildings into account. The buyer should expect a regularisation.",
+    fisc_cession_attente: "The determination of the tax regime of the sale is in progress, pending the documents requested from the company’s chartered accountant: acquisition deed with costs, schedule of fixed assets and depreciation, invoices for capitalised works, breakdown of account 2013 in the event of a merger or contribution.",
+    fisc_cession_canard: "The status of the seller with regard to corporation tax and VAT has been checked, and the regime applicable to the sale has been determined.",
+    fisc_cession_tva: "The status of the seller leaves some uncertainty as to the VAT regime applicable to the sale.",
+    fisc_plus_value: "The net book value of the building is significantly lower than the values seen in comparable transactions. Taxation of the capital gain will have to be taken into account in setting the net price to the seller.",
+  };
+  const PIECE_EN = {
+    'Titre de propriété': 'Title deed',
+    'Règlement de copropriété et état descriptif de division': 'Co-ownership regulations and division schedule',
+    'Procès-verbaux d\'assemblée générale (3 derniers exercices)': 'Minutes of general meetings (last 3 financial years)',
+    'État hypothécaire': 'État hypothécaire',
+    'Copie des actes de prêt en cours et de leurs garanties': 'Copies of current loan agreements and their securities',
+    'Liste des autorisations d\'urbanisme délivrées': 'List of planning permits granted',
+    'Attestations dommages-ouvrage et décennale (travaux < 10 ans)': 'Dommages-ouvrage and ten-year liability insurance certificates (works < 10 years)',
+    'Dossier de diagnostics techniques': 'Technical survey file',
+    'État des risques et pollutions': 'Risk and pollution statement (état des risques)',
+    'Baux en cours et état locatif': 'Current leases and tenancy schedule',
+    'Contrats attachés à l\'immeuble (gestion, entretien, énergie)': 'Contracts attached to the building (management, maintenance, energy)',
+    'Autorisations d\'occupation du domaine public': 'Public domain occupation permits',
+    'Acte d\'acquisition, tableau des immobilisations, factures de travaux, détail du compte 2013': 'Acquisition deed, fixed-asset schedule, works invoices, breakdown of account 2013',
+  };
+  const GLOSS_EN = [
+    ['Kbis', 'official extract from the French Trade and Companies Register'],
+    ['BODACC', 'French official gazette of civil and commercial announcements'],
+    ['SIRENE', 'French national register of businesses and establishments'],
+    ['SIREN', 'French company identification number'],
+    ['état hypothécaire', 'land registry certificate listing the mortgages, charges and deeds recorded against the property'],
+    ['Sitadel', 'French national database of planning permits'],
+    ["Géoportail de l'urbanisme", 'French national portal of local zoning plans'],
+    ['ADEME', 'French Agency for Ecological Transition'],
+    ['dommages-ouvrage', 'compulsory French building-damage insurance'],
+    ['IGN', 'French national mapping agency'],
+    ['Kivia', 'case reference in the notary’s office management software'],
+  ];
+  const COUL_EN = { canard: 'Consistent', jaune: 'To be obtained', orange: 'In progress', carmin: 'Discrepancy' };
+  const STATUT_EN = {
+    demandable: 'To be requested', a_saisir: 'To be ordered', saisie: 'Ordered', demandee: 'Requested',
+    relancee: 'Reminder sent', recue: 'Received', recu_a_analyser: 'Received, to be analysed', analyse: 'Analysed',
+  };
+  const DEST_EN = {
+    client: 'Client', mairie: 'Municipality', expert_comptable: 'Chartered accountant', syndic: 'Managing agent (syndic)',
+    publicite_fonciere: 'Land registry', etude: 'Notary’s office', cadastre: 'Cadastral service',
+  };
+  const RESERVE_EN = { validation_associe: 'Approval by the partner in charge' };
+
+  /* ---------- 08/12/2026 — EXECUTIVE SUMMARY : la ligne « Pour l'opération » (reprise de VITIS, envoi 142) ----------
+     Une ligne par code de phrase orange ou carmin : ce que le point change pour l'opération et le geste à faire.
+     RÉDIGÉES PAR CLAUDE le 08/12/2026, À RELIRE PAR JFD (comme les 47 lignes de VITIS). Repli par voyant. */
+  const CONSEIL = {
+    identite_procedure: ['Obtenir le K-bis à jour et analyser la procédure ou la formalité avant de fixer qui signe.', 'Obtain an up-to-date Kbis and analyse the proceedings or formality before settling who signs.'],
+    identite_procedure_collective: ['Vérifier le jugement et les pouvoirs du mandataire ou de l’administrateur ; la vente peut exiger leur intervention ou l’autorisation du juge-commissaire.', 'Check the judgment and the powers of the appointed officer; the sale may require their participation or the authorisation of the supervising judge.'],
+    identite_discordance: ['Rapprocher le titre et le registre avant toute rédaction : la société qui vend doit être celle qui est propriétaire.', 'Reconcile the title deed and the register before drafting: the selling company must be the owner.'],
+    identite_cessee: ['Identifier le successeur de la société et la publication du transfert de propriété ; sans elle, la vente ne peut être signée.', 'Identify the company’s successor and the recording of the transfer of ownership; without it the sale cannot be signed.'],
+    identite_denominations: ['Faire interroger le fichier immobilier sous chaque dénomination antérieure.', 'Have the land registry searched under each former name.'],
+    rbe_divergence: ['Compléter l’organigramme : une société du groupe peut détenir une partie du patrimoine.', 'Complete the group chart: a group company may hold part of the property portfolio.'],
+    designation_divergence: ['Faire expliquer l’écart par le géomètre ou le titre avant la rédaction de la désignation.', 'Have the difference explained by the surveyor or the title deed before drafting the description.'],
+    designation_muette: ['Relancer le recoupement à la prochaine actualisation du dossier.', 'Re-run the cross-check at the next update of the file.'],
+    designation_perimetre_elargi: ['Arrêter le périmètre de la vente : les parcelles des autres sociétés n’en font partie que si elles sont transférées.', 'Settle the scope of the sale: plots of other companies are included only if they are transferred.'],
+    propriete_discontinuite: ['Régulariser la chaîne de propriété (acte rectificatif ou publication manquante) avant la vente.', 'Regularise the chain of title (corrective deed or missing recording) before the sale.'],
+    propriete_sans_titre: ['Sans titre publié, la vente n’est pas possible en l’état : rechercher l’acte ou organiser sa publication.', 'Without a recorded title the sale is not possible as it stands: trace the deed or arrange for it to be recorded.'],
+    cadastre_pf_divergence: ['Signaler l’écart au service du cadastre ; prévoir le prorata de taxe foncière en conséquence.', 'Notify the cadastral service of the difference; plan the property-tax apportionment accordingly.'],
+    organisation_gestion: ['Chiffrer les sommes dues et votées et prévoir leur répartition entre vendeur et acquéreur dans l’acte.', 'Quantify the sums due and voted and provide for their allocation between seller and buyer in the deed.'],
+    organisation_regime_incertain: ['Fiabiliser le régime (copropriété, volumes) et la désignation des lots avant la promesse.', 'Make the regime (co-ownership, volumes) and the description of the units reliable before the preliminary agreement.'],
+    organisation_discordance: ['Obtenir du syndic la justification de la qualité de copropriétaire du vendeur.', 'Obtain from the managing agent evidence that the seller is a co-owner.'],
+    hypo_inscriptions: ['Obtenir les décomptes des créanciers et organiser la mainlevée sur le prix.', 'Obtain the creditors’ redemption statements and arrange the release out of the price.'],
+    hypo_exigibilite: ['Le prêt devient exigible à la vente : obtenir le décompte de remboursement anticipé et l’accord du prêteur.', 'The loan becomes due on the sale: obtain the early repayment statement and the lender’s consent.'],
+    nature_droit_orange: ['Qualifier le droit détenu (bail emphytéotique, bail à construction, AOT) et sa cessibilité ; l’opération porte sur ce droit, pas sur la pleine propriété.', 'Characterise the right held (long lease, building lease, occupation permit) and whether it can be assigned; the transaction relates to that right, not to full ownership.'],
+    enclave_carmin: ['Constituer une servitude de passage avant la vente ou en prévoir la négociation ; à défaut, la valeur du bien en est affectée.', 'Create a right of way before the sale or plan its negotiation; otherwise the value of the property is affected.'],
+    urba_sitadel: ['Obtenir de la commune la confirmation de l’autorisation, la déclaration d’achèvement et la conformité.', 'Obtain from the municipality confirmation of the permit, the completion declaration and the certificate of conformity.'],
+    urba_emprise_ecart: ['Rapprocher l’emprise bâtie des autorisations ; une construction non autorisée doit être déclarée à l’acquéreur.', 'Compare the built footprint with the permits; an unauthorised building must be disclosed to the buyer.'],
+    urba_surface: ['Faire expliquer l’écart de surface avant de reprendre la surface dans l’acte.', 'Have the area difference explained before stating the area in the deed.'],
+    urba_usage_carmin: ['Régulariser l’usage (changement de destination) ou en informer l’acquéreur, avec une clause adaptée.', 'Regularise the use (change of authorised purpose) or disclose it to the buyer with an appropriate clause.'],
+    zone_cahier: ['Obtenir le cahier des charges : ses servitudes peuvent limiter l’usage du bien.', 'Obtain the specifications: their restrictions may limit the use of the property.'],
+    assurance_orange: ['Obtenir les attestations d’assurance ou informer l’acquéreur de leur absence, avec une clause dans l’acte.', 'Obtain the insurance certificates or inform the buyer of their absence, with a clause in the deed.'],
+    diag_carmin: ['Traiter l’anomalie (travaux, devis) ou en faire une condition de la vente.', 'Deal with the anomaly (works, quotes) or make it a condition of the sale.'],
+    env_divergence: ['Faire corriger l’état des risques avant la promesse : l’acquéreur doit recevoir une information exacte.', 'Have the risk statement corrected before the preliminary agreement: the buyer must receive accurate information.'],
+    env_ppr: ['Analyser les prescriptions du plan de prévention et leur coût pour l’acquéreur.', 'Analyse the requirements of the risk prevention plan and their cost to the buyer.'],
+    env_sol: ['Envisager un diagnostic de sols ; prévoir la répartition de la charge de dépollution.', 'Consider a soil survey; provide for the allocation of the clean-up cost.'],
+    env_sols_concerne: ['Obtenir l’étude de sols et prévoir l’information de l’acquéreur et la répartition de la charge de dépollution.', 'Obtain the soil study and provide for disclosure to the buyer and the allocation of the clean-up cost.'],
+    env_gpu_divergence: ['Faire trancher le point par la commune avant de retenir une version dans l’acte.', 'Have the point settled by the municipality before relying on either version in the deed.'],
+    env_zone_rouge: ['Mesurer l’inconstructibilité ou les prescriptions sur le projet de l’acquéreur ; information renforcée dans l’acte.', 'Assess the building ban or requirements against the buyer’s project; enhanced disclosure in the deed.'],
+    bati_carmin: ['Obtenir l’arrêté et l’état des travaux prescrits ; la vente est encadrée tant que l’arrêté n’est pas levé.', 'Obtain the order and the status of the prescribed works; the sale is restricted while the order remains in force.'],
+    exploit_sirene: ['Interroger le client sur cet occupant et son titre d’occupation.', 'Ask the client about this occupant and its right of occupation.'],
+    exploit_sans_titre: ['Régler la situation de l’occupant ou la clause du bail avant la vente.', 'Resolve the occupant’s position or the lease clause before the sale.'],
+    exploit_titularite: ['Obtenir l’agrément du bailleur ou traiter la clause avant la cession.', 'Obtain the landlord’s approval or deal with the clause before the sale.'],
+    bail_echu: ['Vérifier la situation du bail (prolongation, renouvellement, congé) et ses effets sur le loyer.', 'Check the status of the lease (extension, renewal, notice) and its effect on the rent.'],
+    bail_preference: ['Vérifier si le droit de préférence s’applique et, le cas échéant, purger ce droit avant la vente.', 'Check whether the right of first refusal applies and, if so, clear it before the sale.'],
+    bail_preference_confirmee: ['Purger le droit de préférence du locataire avant la vente (notification et délai).', 'Clear the tenant’s right of first refusal before the sale (notification and time limit).'],
+    bail_controle: ['Analyser la clause : une cession de parts pourrait permettre au preneur de résilier.', 'Analyse the clause: a share sale could allow the tenant to terminate.'],
+    quittance_ecart: ['Faire expliquer l’écart de loyer ; il peut révéler un avenant non communiqué ou une indexation non appliquée.', 'Have the rent difference explained; it may reveal an undisclosed amendment or unapplied indexation.'],
+    assur_a_reprendre: ['Obtenir une attestation d’assurance à jour couvrant tous les biens.', 'Obtain an up-to-date insurance certificate covering all the properties.'],
+    assur_autre_nom: ['Obtenir une attestation au nom de la société, ou la justification de la couverture.', 'Obtain a certificate in the company’s name, or evidence of cover.'],
+    contrats_orange: ['Prévoir la résiliation ou le transfert des contrats et leur coût dans l’acte.', 'Provide in the deed for the termination or transfer of the contracts and their cost.'],
+    fisc_actif_regime: ['Faire chiffrer par l’expert-comptable les conséquences fiscales de la cession.', 'Have the chartered accountant quantify the tax consequences of the sale.'],
+    fisc_engagement: ['Réunir la preuve de l’exécution de l’engagement ou chiffrer le rappel de droits.', 'Gather evidence that the undertaking was performed or quantify the duty reassessment.'],
+    fisc_tresor: ['Obtenir du comptable public le décompte et organiser la mainlevée sur le prix.', 'Obtain the statement from the public accountant and arrange the release out of the price.'],
+    fisc_taxe_fonciere: ['Prévoir dans l’acte la régularisation de taxe foncière et sa charge.', 'Provide in the deed for the property-tax regularisation and who bears it.'],
+    fisc_cession_tva: ['Faire arrêter le régime de TVA de la cession avant la promesse.', 'Have the VAT regime of the sale settled before the preliminary agreement.'],
+    fisc_plus_value: ['Faire chiffrer l’imposition de la plus-value pour fixer le prix net vendeur.', 'Have the capital-gains tax quantified to set the net price to the seller.'],
+  };
+  const CONSEIL_VOYANT = ['Vérifier le point avec les pièces avant la rédaction de l’acte.', 'Check the point against the documents before drafting the deed.'];
+  const LOGO_REUNI = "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", LOGO_REUNI_L = 720, LOGO_REUNI_H = 219;
+  /* 08/12/2026 — logo réuni FIDAL Notaires / Notaires de France (le même que VITIS et la trame courrier) */
+  const octets = (b64) => { const s = atob(b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+
   function construireRapport(docx, d, options = {}) {
     const {
       Document, Paragraph, TextRun, Table, TableRow, TableCell, WidthType, AlignmentType,
       BorderStyle, ShadingType, HeadingLevel, Footer, Header, PageNumber, PageBreak,
+      ImageRun, Bookmark, InternalHyperlink,
     } = docx;
+    // 08/12/2026 : rapport en anglais (bouton « Rapport client en anglais »), même contenu, tables fixes ci-dessus
+    const EN = options.lang === 'en';
+    const L = (fr, en) => (EN ? en : fr);
     const maintenant = options.maintenant ? new Date(options.maintenant) : new Date();
-
-    const doss = d.dossier || {};
-    const familles = d.familles || [];
-    const reserves = d.reserves || [];
-    const ouvertes = reserves.filter((r) => !r.levee_le);
-    const provisoire = doss.etat === 'provisoire' || ouvertes.length > 0;
-
-    // ---------- petites briques
-    // 07/11 : accord automatique au singulier ou au pluriel après un nombre (« 1 parcelle », « 3 parcelles »)
-    const accorde = (s) => s.replace(/(\d[\d\u202f\u00a0]*)([^\d.;:]*)/g, (m, num, suite) => {
-      const pl = parseInt(num.replace(/\D/g, ''), 10) > 1;
-      suite = suite.replace(/\(s\)/g, pl ? 's' : '');
-      if (!pl) suite = suite.replace(/^(\s+)(parcelle|commune|société|réserve|pièce|voyant|groupe|annonce|entreprise)s\b/, '$1$2');
+    const dateFr = (x) => (x ? new Date(x).toLocaleDateString(EN ? 'en-GB' : 'fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) : '—');
+    const nombre = (x) => Number(x || 0).toLocaleString(EN ? 'en-GB' : 'fr-FR');
+    const pl = (n, un, plusieurs) => nombre(n) + ' ' + (Number(n) === 1 ? un : plusieurs);
+    const accorde = (s) => (EN ? s : s.replace(/(\d[\d  ]*)([^\d.;:]*)/g, (m, num, suite) => {
+      const plur = parseInt(num.replace(/\D/g, ''), 10) > 1;
+      suite = suite.replace(/\(s\)/g, plur ? 's' : '');
+      if (!plur) suite = suite.replace(/^(\s+)(parcelle|commune|société|réserve|pièce|voyant|groupe|annonce|entreprise)s\b/, '$1$2');
       return num + suite;
-    });
-    const t = (texte, o = {}) => new TextRun({ text: accorde(String(texte ?? '')), font: POLICE, size: o.size || 20, bold: o.bold, italics: o.italics, color: o.color || '1A1A1A' });
+    }));
+    // explication anglaise d'un terme français à sa première occurrence (hors titres)
+    const vus = new Set();
+    const gloss = (s) => {
+      if (!EN) return s;
+      GLOSS_EN.forEach(([terme, expl]) => {
+        if (vus.has(terme)) return;
+        const re = new RegExp('(^|[^\\w])(' + terme.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')(?![\\w])');
+        if (re.test(s)) { vus.add(terme); s = s.replace(re, (m, a, b) => a + b + ' (' + expl + ')'); }
+      });
+      // accord anglais après un nombre : « 1 plot(s) » → « 1 plot », « 3 municipality(ies) » → « 3 municipalities »
+      return s.replace(/(\d[\d,.]*)(\s+[A-Za-z-]+?)(y)?\((s|ies)\)/g, (m, n, w, y, suf) => n + w + (Number(n.replace(/\D/g, '')) === 1 ? (y || '') : (suf === 'ies' ? 'ies' : (y || '') + 's')))
+        .replace(/y\(ies\)/g, 'ies').replace(/\(s\)/g, 's');
+    };
+    const t = (texte, o = {}) => new TextRun({ text: o.brut ? String(texte ?? '') : gloss(accorde(String(texte ?? ''))), font: POLICE, size: o.size || 20, bold: o.bold, italics: o.italics, color: o.color || '1A1A1A', underline: o.souligne ? {} : undefined });
     const p = (enfants, o = {}) => new Paragraph({
       children: Array.isArray(enfants) ? enfants : [t(enfants, o)],
       alignment: o.align, spacing: { before: o.before ?? 0, after: o.after ?? 120, line: 276 },
       keepNext: o.keepNext, indent: o.indent, border: o.border,
     });
-    const titre = (texte, niveau = 1) => new Paragraph({
+    // 08/12/2026 : chaque titre porte un signet (id stable), cible des liens du sommaire et de l'Executive summary
+    const titre = (texte, niveau = 1, id) => new Paragraph({
       heading: niveau === 1 ? HeadingLevel.HEADING_1 : HeadingLevel.HEADING_2,
-      children: [t(texte, { bold: true, size: niveau === 1 ? 28 : 23, color: COUL.nuit })],
+      children: [id && Bookmark ? new Bookmark({ id, children: [t(texte, { bold: true, size: niveau === 1 ? 28 : 23, color: COUL.nuit, brut: true })] })
+        : t(texte, { bold: true, size: niveau === 1 ? 28 : 23, color: COUL.nuit, brut: true })],
       spacing: { before: niveau === 1 ? 360 : 240, after: 120 }, keepNext: true,
       border: niveau === 1 ? { bottom: { style: BorderStyle.SINGLE, size: 6, color: COUL.canard, space: 4 } } : undefined,
     });
+    const lien = (texte, id, o = {}) => (InternalHyperlink
+      ? new InternalHyperlink({ anchor: id, children: [t(texte, Object.assign({ color: COUL.canard, souligne: true, brut: true }, o))] })
+      : t(texte, o));
     const bord = { style: BorderStyle.SINGLE, size: 4, color: COUL.bord };
     const bords = { top: bord, bottom: bord, left: bord, right: bord };
     const cellule = (contenu, largeur, o = {}) => new TableCell({
@@ -508,116 +764,236 @@
       width: { size: largeurs.reduce((a, b) => a + b, 0), type: WidthType.DXA },
       columnWidths: largeurs,
       rows: [
-        ...(entete ? [new TableRow({ tableHeader: true, children: entete.map((x, i) => cellule(x, largeurs[i], { fond: COUL.nuit, color: COUL.blanc, bold: true, size: 18 })) })] : []),
+        ...(entete ? [new TableRow({ tableHeader: true, children: entete.map((x, i) => cellule(x, largeurs[i], { fond: COUL.nuit, color: COUL.blanc, bold: true, size: 18, brut: true })) })] : []),
         ...lignes.map((l) => new TableRow({ cantSplit: true, children: l.map((x, i) => (x instanceof TableCell ? x : cellule(x, largeurs[i], { size: 18 }))) })),
       ],
     });
+    const LIB_C = EN ? COUL_EN : LIBELLE_COUL;
     const caseCouleur = (c, largeur) => {
-      if (!c) return cellule('Non analysée', largeur, { size: 18, color: COUL.gris, italics: true });
+      if (!c) return cellule(L('Non analysée', 'Not analysed'), largeur, { size: 18, color: COUL.gris, italics: true });
       const fonce = c === 'canard' || c === 'carmin';
-      return cellule(LIBELLE_COUL[c] || c, largeur, { fond: COUL[c], color: fonce ? COUL.blanc : '1A1A1A', bold: true, size: 18 });
+      return cellule(LIB_C[c] || c, largeur, { fond: COUL[c], color: fonce ? COUL.blanc : '1A1A1A', bold: true, size: 18 });
     };
-    const pastille = (c) => t('■ ', { color: COUL[c] || COUL.gris, size: 22 });
+    const pastille = (c) => t('■ ', { color: COUL[c] || COUL.gris, size: 22, brut: true });
+    // textes venus de la base, rendus dans la langue du rapport
+    const famLib = (f) => (EN ? FAM_EN[f.numero] || f.libelle : f.libelle) || '';
+    const voyLib = (v) => (EN ? VOY_EN[v.voyant] || v.libelle : v.libelle) || '';
+    const voyTexte = (v) => {
+      if (!EN || !PHRASES_EN[v.code] || !v.precisions) return v.texte || '';
+      const pr = v.precisions || {};
+      return PHRASES_EN[v.code].replace(/\{(\w+)\}/g, (m, k) => (pr[k] != null && pr[k] !== '' ? String(pr[k]) : '[' + k + ']'));
+    };
+    const pieceLib = (x) => (EN ? PIECE_EN[x.libelle] || x.libelle : x.libelle) || '—';
+    const destLib = (x) => (x.destinataire_type ? ((EN ? DEST_EN : DESTINATAIRE)[x.destinataire_type] || String(x.destinataire_type).replace(/_/g, ' ')) : '—');
+    const statutLib = (x) => (EN ? STATUT_EN : STATUT_PIECE)[x.statut] || x.statut || '—';
+
+    const doss = d.dossier || {};
+    const familles = d.familles || [];
+    const reserves = d.reserves || [];
+    const ouvertes = reserves.filter((r) => !r.levee_le);
+    const provisoire = doss.etat === 'provisoire' || ouvertes.length > 0;
+    const parc = d.parcelles || {};
+    const registre = d.registre || [];
 
     const corps = [];
 
-    // ---------- 1. Page de garde
+    // ---------- 1. Page de garde (08/12/2026 : logo réuni, comme VITIS)
+    corps.push(p('', { after: 400 }));
+    if (ImageRun) corps.push(new Paragraph({ alignment: AlignmentType.LEFT, spacing: { after: 1600 }, children: [new ImageRun({ data: octets(LOGO_REUNI), transformation: { width: 260, height: Math.round(260 * LOGO_REUNI_H / LOGO_REUNI_L) } })] }));
+    else corps.push(p([t('FIDAL NOTAIRES', { bold: true, size: 22, color: COUL.canard, brut: true })], { after: 2400 }));
     corps.push(
-      p([t('FIDAL NOTAIRES', { bold: true, size: 22, color: COUL.canard })], { after: 2400 }),
-      p([t('Rapport d\u2019audit du patrimoine immobilier', { bold: true, size: 44, color: COUL.nuit })], { after: 240 }),
-      p([t(doss.denomination || '—', { bold: true, size: 32 })], { after: 80 }),
-      p([t('SIREN ' + (doss.siren || '—'), { size: 22, color: COUL.gris })], { after: 600 }),
-      p([t('Dossier ', { size: 20 }), t(doss.reference || '—', { bold: true, size: 20 })], { after: 40 }),
-      p([t('Associé en charge : ' + (doss.associe || '—') + (doss.collaborateur ? ' · collaborateur : ' + doss.collaborateur : ''), { size: 20 })], { after: 40 }),
-      p([t(infosOuvertureTexte(doss), { size: 20 })], { after: 40 }),
-      p([t('Dossier ouvert le ' + dateFr(doss.ouvert_le) + ' · rapport établi le ' + dateFr(maintenant), { size: 20 })], { after: 600 }),
+      p([t(L('Rapport d’audit du patrimoine immobilier', 'Real estate portfolio audit report'), { bold: true, size: 44, color: COUL.nuit, brut: true })], { after: 240 }),
+      p([t(doss.denomination || '—', { bold: true, size: 32, brut: true })], { after: 80 }),
+      p([t('SIREN ' + (doss.siren || '—'), { size: 22, color: COUL.gris, brut: true })], { after: 600 }),
+      p([t(L('Dossier ', 'File '), { size: 20 }), t(doss.reference || '—', { bold: true, size: 20 })], { after: 40 }),
+      p([t(L('Associé en charge : ', 'Partner in charge: ') + (doss.associe || '—') + (doss.collaborateur ? L(' · collaborateur : ', ' · associate: ') + doss.collaborateur : ''), { size: 20, brut: true })], { after: 40 }),
+      p([t(EN ? [doss.numero_kivia ? 'Kivia ' + doss.numero_kivia : 'Kivia number not entered',
+        doss.delai_audit_jours ? 'audit within ' + doss.delai_audit_jours + ' days' : 'audit period not entered',
+        doss.date_signature_prevue ? 'signing planned on ' + dateFr(doss.date_signature_prevue) : 'signing not dated'].join(' · ')
+        : infosOuvertureTexte(doss), { size: 20 })], { after: 40 }),
+      p([t(L('Dossier ouvert le ', 'File opened on ') + dateFr(doss.ouvert_le) + L(' · rapport établi le ', ' · report prepared on ') + dateFr(maintenant), { size: 20 })], { after: 600 }),
       provisoire
-        ? p([t('RAPPORT PROVISOIRE', { bold: true, size: 24, color: COUL.orange }), t(' — ' + ouvertes.length + ' réserve(s) encore ouverte(s). Il ne vaut pas avis définitif.', { size: 20 })])
-        : p([t('Aucune réserve ouverte : rapport susceptible de version définitive, après relecture et signature de l\u2019associé.', { bold: true, size: 20, color: COUL.canard })]),
-      p([t('Les constats ci-dessous sont établis à partir des bases publiques (cadastre et fichiers fonciers, BODACC, registre national des entreprises, filiation cadastrale) et des pièces reçues à la date du rapport. Ils ne dispensent pas de la lecture des titres et de l\u2019état hypothécaire.', { size: 17, italics: true, color: COUL.gris })], { before: 1200 }),
-      new Paragraph({ children: [new PageBreak()] }),
+        ? p([t(L('RAPPORT PROVISOIRE', 'DRAFT REPORT'), { bold: true, size: 24, color: COUL.orange, brut: true }), t(EN ? ' — ' + pl(ouvertes.length, 'reservation', 'reservations') + ' still open. It does not constitute a final opinion.' : ' — ' + ouvertes.length + ' réserve(s) encore ouverte(s). Il ne vaut pas avis définitif.', { size: 20 })])
+        : p([t(L('Aucune réserve ouverte : rapport susceptible de version définitive, après relecture et signature de l’associé.', 'No reservation open: the report may be issued in final form after review and signature by the partner.'), { bold: true, size: 20, color: COUL.canard })]),
+      p([t(L('Les constats ci-dessous sont établis à partir des bases publiques (cadastre et fichiers fonciers, BODACC, registre national des entreprises, filiation cadastrale) et des pièces reçues à la date du rapport. Ils ne se substituent pas à l’examen des titres par le notaire.',
+        'The findings below are based on public databases (cadastre and land files, BODACC, national business register, cadastral lineage) and on the documents received at the date of the report. They do not replace the examination of the title deeds by the notary.'), { size: 18, italics: true, color: COUL.gris })], { before: 400 }),
     );
+    if (EN) corps.push(p([t('Areas are given in hectares (ha), ares (a) and centiares (ca), as in French land records: 1 hectare = 2.471 acres; 1 are = 100 m².', { size: 18, italics: true, color: COUL.gris, brut: true })], { before: 120 }));
+    corps.push(new Paragraph({ children: [new PageBreak()] }));
+
+    // ---------- Executive summary (08/12/2026, reprise de VITIS : verdict, trois points les plus lourds, ce qui manque)
+    const tous = [];
+    familles.forEach((f) => (f.voyants || []).forEach((v) => tous.push({ f, v })));
+    const nb = { carmin: 0, orange: 0, jaune: 0, canard: 0 };
+    tous.forEach(({ v }) => { if (nb[v.couleur] != null && v.code !== 'identite_absorbee') nb[v.couleur]++; });
+    const pire = nb.carmin ? 'carmin' : nb.orange ? 'orange' : nb.jaune ? 'jaune' : tous.length ? 'canard' : null;
+    const VERDICT = {
+      carmin: ['Le dossier présente au moins une discordance qui appelle un traitement avant l’opération.', 'The file shows at least one discrepancy that must be dealt with before the transaction.'],
+      orange: ['Aucune discordance n’est relevée, mais des vérifications sont en cours et des points restent à expliquer.', 'No discrepancy has been found, but checks are in progress and some points remain to be explained.'],
+      jaune: ['Aucune anomalie n’est relevée à ce stade ; des pièces restent à obtenir pour conclure.', 'No anomaly has been found at this stage; documents are still needed to reach a conclusion.'],
+      canard: ['Tous les points examinés sont concordants.', 'All the points examined are consistent.'],
+    };
+    corps.push(titre('Executive summary', 1, 'm_exec'));
+    corps.push(p([t(L('Périmètre : ', 'Scope: '), { bold: true }), t(EN
+      ? (doss.denomination || '') + ' (SIREN ' + (doss.siren || '—') + ') — ' + pl(parc.total, 'plot', 'plots') + ' in ' + pl(parc.communes, 'municipality', 'municipalities') + ', ' + pl((d.societes || []).length, 'company', 'companies') + ' examined' + (parc.autres ? ', including ' + pl(parc.autres, 'plot', 'plots') + ' held by related companies' : '') + '.'
+      : (doss.denomination || '') + ' (SIREN ' + (doss.siren || '—') + ') — ' + nombre(parc.total) + ' parcelle(s) sur ' + nombre(parc.communes) + ' commune(s), ' + (d.societes || []).length + ' société(s) examinée(s)' + (parc.autres ? ', dont ' + nombre(parc.autres) + ' parcelle(s) au nom de sociétés liées' : '') + '.')]));
+    corps.push(p([t(EN
+      ? 'Report prepared on ' + dateFr(maintenant) + (doss.derniere_actualisation ? ', data last updated on ' + dateFr(doss.derniere_actualisation) : '') + (options.taux != null ? ' · supporting evidence: ' + options.taux + '%' : '') + ' · file ' + (doss.reference || '') + ', partner in charge ' + (doss.associe || '—') + '.'
+      : 'Rapport établi le ' + dateFr(maintenant) + (doss.derniere_actualisation ? ', données actualisées le ' + dateFr(doss.derniere_actualisation) : '') + (options.taux != null ? ' · justificatifs : ' + options.taux + ' %' : '') + ' · dossier ' + (doss.reference || '') + ', associé en charge ' + (doss.associe || '—') + '.', { size: 17, italics: true, color: COUL.gris, brut: true })], { after: 160 }));
+    if (pire) {
+      corps.push(new Table({
+        width: { size: LARGEUR, type: WidthType.DXA }, columnWidths: [260, LARGEUR - 260],
+        rows: [new TableRow({ children: [
+          new TableCell({ width: { size: 260, type: WidthType.DXA }, borders: { top: { style: BorderStyle.NONE }, bottom: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } }, shading: { type: ShadingType.CLEAR, color: 'auto', fill: COUL[pire] }, children: [p('', { after: 0 })] }),
+          new TableCell({ width: { size: LARGEUR - 260, type: WidthType.DXA }, borders: { top: { style: BorderStyle.NONE }, bottom: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } }, margins: { left: 160, top: 60, bottom: 60 },
+            children: [p([t(VERDICT[pire][EN ? 1 : 0], { bold: true, size: 22, color: COUL.nuit })], { after: 40 }),
+              p([t(EN ? pl(nb.carmin, 'discrepancy', 'discrepancies') + ', ' + pl(nb.orange, 'point', 'points') + ' in progress, ' + pl(nb.jaune, 'item', 'items') + ' to be obtained, ' + pl(nb.canard, 'point', 'points') + ' consistent.'
+                : nb.carmin + ' discordance(s), ' + nb.orange + ' point(s) en cours, ' + nb.jaune + ' élément(s) à obtenir, ' + nb.canard + ' point(s) concordant(s).', { size: 19, color: '4A5562' })], { after: 0 })] }),
+        ] })],
+      }));
+    } else corps.push(p(L('Le dossier n’a pas encore été analysé : aucun verdict ne peut être donné.', 'The file has not yet been analysed: no conclusion can be given.'), { italics: true }));
+
+    const RANG = { carmin: 0, orange: 1 };
+    const lourds = tous.filter(({ v }) => RANG[v.couleur] != null).sort((a, b) => RANG[a.v.couleur] - RANG[b.v.couleur] || a.f.numero - b.f.numero).slice(0, 3);
+    corps.push(titre(L('Les points les plus lourds', 'Key issues'), 2));
+    if (!lourds.length) corps.push(p(L('Aucune discordance ni vérification en cours à signaler.', 'No discrepancy or pending check to report.'), { italics: true }));
+    lourds.forEach(({ f, v }) => {
+      const cons = CONSEIL[v.code] || CONSEIL_VOYANT;
+      corps.push(new Table({
+        width: { size: LARGEUR, type: WidthType.DXA }, columnWidths: [160, LARGEUR - 160],
+        rows: [new TableRow({ cantSplit: true, children: [
+          new TableCell({ width: { size: 160, type: WidthType.DXA }, borders: { top: { style: BorderStyle.NONE }, bottom: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } }, shading: { type: ShadingType.CLEAR, color: 'auto', fill: COUL[v.couleur] }, children: [p('', { after: 0 })] }),
+          new TableCell({ width: { size: LARGEUR - 160, type: WidthType.DXA }, borders: { top: { style: BorderStyle.NONE }, bottom: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } }, margins: { left: 160, top: 40, bottom: 40 },
+            children: [
+              p([t(f.numero + '. ' + famLib(f) + ' — ' + voyLib(v), { bold: true, size: 20, color: COUL.nuit, brut: true })], { after: 40 }),
+              p([t(voyTexte(v), { size: 19 })], { after: 40 }),
+              p([t(L('Pour l’opération : ', 'For the transaction: '), { bold: true, size: 19 }), t(cons[EN ? 1 : 0], { size: 19 })], { after: 40 }),
+              p([lien(L('Voir la famille ', 'See family ') + f.numero, 'm_f' + f.numero, { size: 18 })], { after: 0 }),
+            ] }),
+        ] })],
+      }));
+      corps.push(p('', { after: 20 }));
+    });
+
+    // ce qui manque encore pour conclure
+    const manque = [];
+    registre.forEach((x) => {
+      if (['demandee', 'relancee'].includes(x.statut)) manque.push([pieceLib(x), EN
+        ? 'requested' + (x.premier_envoi_le ? ' on ' + dateFr(x.premier_envoi_le) : '') + ' from ' + destLib(x) + (x.relances ? ', ' + pl(x.relances, 'reminder', 'reminders') : '') + ', not received'
+        : 'demande envoyée' + (x.premier_envoi_le ? ' le ' + dateFr(x.premier_envoi_le) : '') + ' — destinataire : ' + destLib(x) + (x.relances ? ', ' + x.relances + ' relance(s)' : '') + ' ; pièce non reçue']);
+      else if (x.statut === 'demandable') manque.push([pieceLib(x), L('aucune demande envoyée — destinataire : ', 'never requested — from: ') + destLib(x)]);
+      else if (x.statut === 'a_saisir') manque.push([pieceLib(x), L('à requérir par l’étude', 'to be ordered by the notary’s office')]);
+    });
+    familles.filter((f) => !(f.voyants || []).length).forEach((f) => manque.push([f.numero + '. ' + famLib(f), L('famille non encore analysée', 'family not yet analysed')]));
+    (d.appels || []).filter((a) => a.statut && a.statut !== 'ok').forEach((a) => manque.push([L('Source ', 'Source ') + String(a.source || '').toUpperCase(), (a.statut === 'lent' ? L('réponse lente', 'slow response') : L('sans réponse', 'no response')) + (a.dernier_essai ? L(' au ', ' at ') + dateFr(a.dernier_essai) : '')]));
+    if (!d.risques) manque.push([L('État des risques du portefeuille (RISQUES)', 'Portfolio risk report (RISQUES)'), L('non commandé', 'not ordered')]);
+    ouvertes.forEach((r) => manque.push([EN ? RESERVE_EN[r.code] || r.libelle || r.code : r.libelle || r.code, L('réserve ouverte', 'open reservation')]));
+    corps.push(titre(L('Ce qui manque encore pour conclure', 'What is still needed to conclude'), 2));
+    if (!manque.length) corps.push(p(L('Rien : toutes les pièces sont reçues, toutes les sources ont répondu et aucune réserve n’est ouverte.', 'Nothing: all documents have been received, all sources have responded and no reservation is open.'), { italics: true }));
+    else corps.push(tableau([4100, LARGEUR - 4100], manque, [L('Élément', 'Item'), L('Situation', 'Status')]));
+    corps.push(p([lien(L('Détail des pièces', 'Document details'), 'm_s5', { size: 18 }), t('   ·   ', { size: 18, color: COUL.gris, brut: true }), lien(L('Détail des réserves', 'Reservation details'), 'm_s4', { size: 18 })], { before: 80 }));
+    corps.push(new Paragraph({ children: [new PageBreak()] }));
+
+    // ---------- Sommaire cliquable (08/12/2026 : lien seul, sans numéro de page — arbitrage VITIS du 07/12)
+    const PARTIES = [
+      ['m_exec', 'Executive summary'],
+      ['m_s1', L('1. Synthèse', '1. Summary')],
+      ['m_s2', L('2. Analyse par famille', '2. Analysis by family')],
+      ['m_s3', L('3. Organigramme des sociétés examinées', '3. Chart of the companies examined')],
+      ['m_s4', L('4. Réserves', '4. Reservations')],
+      ['m_s5', L('5. Pièces à obtenir et pièces reçues', '5. Documents to be obtained and received')],
+      ['m_s6', L('6. Intégrité du dossier', '6. Integrity of the file')],
+    ];
+    corps.push(titre(L('Sommaire', 'Contents'), 1));
+    PARTIES.forEach(([id, lib]) => {
+      corps.push(p([lien(lib, id, { size: 21, color: COUL.nuit, souligne: false })], { after: 60 }));
+      if (id === 'm_s2') familles.forEach((f) => corps.push(p([pastille(f.couleur), lien(f.numero + '. ' + famLib(f), 'm_f' + f.numero, { size: 19, color: '4A5562', souligne: false })], { after: 30, indent: { left: 360 } })));
+    });
+    corps.push(new Paragraph({ children: [new PageBreak()] }));
 
     // ---------- 2. Synthèse
-    corps.push(titre('1. Synthèse'));
-    const parc = d.parcelles || {};
-    corps.push(p([
-      t('Le périmètre comprend '), t(nombre(parc.total) + ' parcelle(s)', { bold: true }),
-      t(Number(parc.total || 0) > 1 ? ' réparties sur ' : ' répartie sur '), t(nombre(parc.communes) + ' commune(s)', { bold: true }),
-      t(', dont ' + nombre(parc.auditee) + ' au nom de la société auditée' + (parc.autres ? ' et ' + nombre(parc.autres) + ' au nom de sociétés liées' : '') + '. '),
-      t((d.societes || []).length + ' société(s) ' + ((d.societes || []).length > 1 ? 'entrent' : 'entre') + ' dans l\u2019organigramme examiné.'),
-    ]));
+    corps.push(titre(L('1. Synthèse', '1. Summary'), 1, 'm_s1'));
+    corps.push(p(EN
+      ? [t('The scope comprises '), t(pl(parc.total, 'plot', 'plots'), { bold: true }), t(' in '), t(pl(parc.communes, 'municipality', 'municipalities'), { bold: true }),
+        t(', of which ' + nombre(parc.auditee) + ' in the name of the audited company' + (parc.autres ? ' and ' + nombre(parc.autres) + ' in the name of related companies' : '') + '. '),
+        t(pl((d.societes || []).length, 'company is', 'companies are') + ' included in the group chart examined.')]
+      : [t('Le périmètre comprend '), t(nombre(parc.total) + ' parcelle(s)', { bold: true }),
+        t(Number(parc.total || 0) > 1 ? ' réparties sur ' : ' répartie sur '), t(nombre(parc.communes) + ' commune(s)', { bold: true }),
+        t(', dont ' + nombre(parc.auditee) + ' au nom de la société auditée' + (parc.autres ? ' et ' + nombre(parc.autres) + ' au nom de sociétés liées' : '') + '. '),
+        t((d.societes || []).length + ' société(s) ' + ((d.societes || []).length > 1 ? 'entrent' : 'entre') + ' dans l’organigramme examiné.')]));
     const L1 = [700, 5938, 3000];
     corps.push(tableau(L1, familles.map((f) => [
-      String(f.numero), (f.libelle || '') + (f.voyants && f.voyants.length ? '' : ' (non analysée)'), caseCouleur(f.couleur, L1[2]),
-    ]), ['N°', 'Famille', 'Appréciation']));
+      String(f.numero), cellule(p([lien(famLib(f) + (f.voyants && f.voyants.length ? '' : L(' (non analysée)', ' (not analysed)')), 'm_f' + f.numero, { size: 18, color: '1A1A1A', souligne: false })], { after: 0 }), L1[1]), caseCouleur(f.couleur, L1[2]),
+    ]), ['N°', L('Famille', 'Family'), L('Appréciation', 'Assessment')]));
 
-    const carmins = [];
-    familles.forEach((f) => (f.voyants || []).forEach((v) => { if (v.couleur === 'carmin') carmins.push({ f, v }); }));
-    corps.push(titre('Points de discordance', 2));
+    const carmins = tous.filter(({ v }) => v.couleur === 'carmin');
+    corps.push(titre(L('Points de discordance', 'Discrepancies'), 2));
     if (carmins.length) {
-      carmins.forEach(({ f, v }) => corps.push(p([pastille('carmin'), t(f.numero + '. ' + f.libelle + ' — ', { bold: true }), t(v.libelle + ' : ', { bold: true }), t(v.texte)], { indent: { left: 200 } })));
+      carmins.forEach(({ f, v }) => corps.push(p([pastille('carmin'), t(f.numero + '. ' + famLib(f) + ' — ', { bold: true }), t(voyLib(v) + L(' : ', ': '), { bold: true }), t(voyTexte(v))], { indent: { left: 200 } })));
     } else {
-      corps.push(p('Aucune discordance relevée à ce stade.', { italics: true }));
+      corps.push(p(L('Aucune discordance relevée à ce stade.', 'No discrepancy found at this stage.'), { italics: true }));
     }
 
     // ---------- 3. Les dix familles
-    corps.push(titre('2. Analyse par famille'));
+    corps.push(titre(L('2. Analyse par famille', '2. Analysis by family'), 1, 'm_s2'));
     familles.forEach((f) => {
+      const entete = [pastille(f.couleur), t(f.numero + '. ' + famLib(f), { bold: true, size: 23, color: COUL.nuit, brut: true }), t(f.couleur ? '  — ' + LIB_C[f.couleur] : L('  — non analysée', '  — not analysed'), { size: 19, color: COUL.gris, brut: true })];
       corps.push(new Paragraph({
-        children: [pastille(f.couleur), t(f.numero + '. ' + (f.libelle || ''), { bold: true, size: 23, color: COUL.nuit }), t(f.couleur ? '  — ' + LIBELLE_COUL[f.couleur] : '  — non analysée', { size: 19, color: COUL.gris })],
+        children: Bookmark ? [new Bookmark({ id: 'm_f' + f.numero, children: entete })] : entete,
         spacing: { before: 240, after: 80 }, keepNext: true,
       }));
-      if (f.note_fixe) corps.push(p(f.note_fixe, { italics: true, color: '4A5562', size: 19 }));
+      const note = EN ? NOTE_EN[f.numero] || f.note_fixe : f.note_fixe;
+      if (note) corps.push(p(note, { italics: true, color: '4A5562', size: 19 }));
       if (!f.voyants || !f.voyants.length) {
-        corps.push(p('Aucun constat n\u2019a encore pu être établi pour cette famille.', { italics: true, color: COUL.gris }));
+        corps.push(p(L('Aucun constat n’a encore pu être établi pour cette famille.', 'No finding has yet been made for this family.'), { italics: true, color: COUL.gris }));
       }
-      (f.voyants || []).forEach((v) => corps.push(p([pastille(v.couleur), t((v.libelle || '') + ' — ', { bold: true }), t(v.texte || '')], { indent: { left: 200 } })));
+      (f.voyants || []).forEach((v) => corps.push(p([pastille(v.couleur), t(voyLib(v) + ' — ', { bold: true }), t(voyTexte(v))], { indent: { left: 200 } })));
     });
 
     // ---------- 4. Organigramme des sociétés
-    corps.push(titre('3. Organigramme des sociétés examinées'));
-    corps.push(p('Toutes les sociétés détectées sont listées, y compris les sociétés cessées ou absorbées. Le retrait indique le niveau dans l\u2019arborescence.', { italics: true, color: COUL.gris, size: 18 }));
+    corps.push(titre(L('3. Organigramme des sociétés examinées', '3. Chart of the companies examined'), 1, 'm_s3'));
+    corps.push(p(L('Toutes les sociétés détectées sont listées, y compris les sociétés cessées ou absorbées. Le retrait indique le niveau dans l’arborescence.', 'All the companies detected are listed, including ceased or absorbed companies. The indentation shows the level in the group structure.'), { italics: true, color: COUL.gris, size: 18 }));
     const L3 = [3900, 1300, 1500, 1300, 1638];
+    const ROLE_EN = { absorbee: 'absorbed', absorbante: 'absorbing' };
     corps.push(tableau(L3, (d.societes || []).map((s) => [
-      cellule(p([t((s.niveau ? '\u2514 ' : '') + (s.denomination || '—'), { bold: !s.niveau, size: 18 })], { after: 0, indent: { left: Math.min(Number(s.niveau || 0), 4) * 240 } }), L3[0]),
+      cellule(p([t((s.niveau ? '└ ' : '') + (s.denomination || '—'), { bold: !s.niveau, size: 18, brut: true })], { after: 0, indent: { left: Math.min(Number(s.niveau || 0), 4) * 240 } }), L3[0]),
       s.siren || '—',
-      s.role_fusion ? String(s.role_fusion).toLowerCase() : (s.niveau ? 'liée' : 'société auditée'),
+      s.role_fusion ? (EN ? ROLE_EN[String(s.role_fusion).toLowerCase()] || String(s.role_fusion).toLowerCase() : String(s.role_fusion).toLowerCase()) : (s.niveau ? L('liée', 'related') : L('société auditée', 'audited company')),
       nombre(s.parcelles),
-      s.etat_administratif === 'cessee' ? 'Cessée' : s.etat_administratif === 'active' ? 'Active' : '—',
-    ]), ['Dénomination', 'SIREN', 'Rôle', 'Parcelles', 'Registre']));
+      s.etat_administratif === 'cessee' ? L('Cessée', 'Ceased') : s.etat_administratif === 'active' ? L('Active', 'Active') : '—',
+    ]), [L('Dénomination', 'Name'), 'SIREN', L('Rôle', 'Role'), L('Parcelles', 'Plots'), L('Registre', 'Register')]));
 
     // ---------- 5. Réserves
-    corps.push(titre('4. Réserves'));
-    if (!reserves.length) corps.push(p('Aucune réserve.', { italics: true }));
+    corps.push(titre(L('4. Réserves', '4. Reservations'), 1, 'm_s4'));
+    if (!reserves.length) corps.push(p(L('Aucune réserve.', 'No reservation.'), { italics: true }));
     else {
       const L4 = [4200, 1700, 3738];
+      const detail = (r) => (typeof r.detail === 'string' ? r.detail : (r.detail && (r.detail.texte || r.detail.libelle || r.detail.motif)));
       corps.push(tableau(L4, reserves.map((r) => [
-        (r.libelle || r.code) + ((typeof r.detail === 'string' ? r.detail : (r.detail && (r.detail.texte || r.detail.libelle || r.detail.motif))) ? ' — ' + (typeof r.detail === 'string' ? r.detail : (r.detail.texte || r.detail.libelle || r.detail.motif)) : ''),
-        r.levee_le ? 'Levée le ' + dateFr(r.levee_le) : 'Ouverte',
-        r.levee_le ? (r.levee_par ? r.levee_par + ' : ' : '') + (r.motif_levee || '') : (r.levee_sous_code ? 'Levée réservée à l\u2019associé' : 'À lever par le collaborateur'),
-      ]), ['Réserve', 'État', 'Observation']));
+        (EN ? RESERVE_EN[r.code] || r.libelle || r.code : r.libelle || r.code) + (detail(r) ? ' — ' + detail(r) : ''),
+        r.levee_le ? L('Levée le ', 'Lifted on ') + dateFr(r.levee_le) : L('Ouverte', 'Open'),
+        r.levee_le ? (r.levee_par ? r.levee_par + ' : ' : '') + (r.motif_levee || '') : (r.levee_sous_code ? L('Levée réservée à l’associé', 'To be lifted by the partner only') : L('À lever par le collaborateur', 'To be lifted by the associate')),
+      ]), [L('Réserve', 'Reservation'), L('État', 'Status'), L('Observation', 'Comment')]));
     }
 
     // ---------- 6. Pièces
-    corps.push(titre('5. Pièces à obtenir et pièces reçues'));
-    const registre = d.registre || [];
-    if (!registre.length) corps.push(p('Aucune pièce au registre.', { italics: true }));
+    corps.push(titre(L('5. Pièces à obtenir et pièces reçues', '5. Documents to be obtained and received'), 1, 'm_s5'));
+    if (!registre.length) corps.push(p(L('Aucune pièce au registre.', 'No document in the register.'), { italics: true }));
     else {
       const L5 = [700, 5200, 1900, 1838];
-      corps.push(tableau(L5, registre.map((x) => [
-        String(x.famille ?? ''), x.libelle || '—', x.destinataire_type ? (DESTINATAIRE[x.destinataire_type] || String(x.destinataire_type).replace(/_/g, ' ')) : '—',
-        STATUT_PIECE[x.statut] || x.statut || '—',
-      ]), ['Fam.', 'Pièce', 'Auprès de', 'État']));
+      corps.push(tableau(L5, registre.map((x) => [String(x.famille ?? ''), pieceLib(x), destLib(x), statutLib(x)]),
+        [L('Fam.', 'Fam.'), L('Pièce', 'Document'), L('Auprès de', 'From'), L('État', 'Status')]));
     }
 
     // ---------- 7. Intégrité
     const journal = d.journal || {};
-    corps.push(titre('6. Intégrité du dossier'));
-    corps.push(p('Chaque opération faite sur ce dossier est inscrite dans un journal dont les lignes sont chaînées entre elles par empreintes numériques (SHA-256). L\u2019empreinte de tête ci-dessous résume l\u2019état complet du journal à la date du rapport : toute modification ultérieure d\u2019une ligne passée la rendrait différente.', { size: 19 }));
-    corps.push(p([t('État de la chaîne : ', { bold: true }), t(journal.chaine && journal.chaine.etat ? journal.chaine.etat : '—', { bold: true, color: journal.chaine && journal.chaine.etat === 'intègre' ? COUL.canard : COUL.carmin })]));
-    corps.push(p([t('Empreinte de tête au ' + dateFr(maintenant) + ' :', { bold: true })], { after: 40 }));
-    corps.push(p([t(journal.tete || '—', { size: 17, color: COUL.nuit })], {
+    const integre = journal.chaine && journal.chaine.etat === 'intègre';
+    corps.push(titre(L('6. Intégrité du dossier', '6. Integrity of the file'), 1, 'm_s6'));
+    corps.push(p(L('Chaque opération faite sur ce dossier est inscrite dans un journal dont les lignes sont chaînées entre elles par empreintes numériques (SHA-256). L’empreinte de tête ci-dessous résume l’état complet du journal à la date du rapport : toute modification ultérieure d’une ligne passée la rendrait différente.',
+      'Every operation carried out on this file is recorded in a log whose entries are chained to one another by digital fingerprints (SHA-256). The head fingerprint below summarises the complete state of the log at the date of the report: any later change to a past entry would alter it.'), { size: 19 }));
+    corps.push(p([t(L('État de la chaîne : ', 'Chain status: '), { bold: true }), t(journal.chaine && journal.chaine.etat ? (EN ? (integre ? 'intact' : 'BROKEN') : journal.chaine.etat) : '—', { bold: true, color: integre ? COUL.canard : COUL.carmin, brut: true })]));
+    corps.push(p([t(L('Empreinte de tête au ', 'Head fingerprint at ') + dateFr(maintenant) + (EN ? ':' : ' :'), { bold: true })], { after: 40 }));
+    corps.push(p([t(journal.tete || '—', { size: 17, color: COUL.nuit, brut: true })], {
       border: { top: bord, bottom: bord, left: bord, right: bord },
     }));
 
@@ -626,24 +1002,25 @@
         alignment: AlignmentType.CENTER,
         border: { top: { style: BorderStyle.SINGLE, size: 4, color: COUL.bord, space: 4 } },
         children: [
-          t('FIDAL Notaires — Rapport d\u2019audit ' + (doss.reference || '') + (provisoire ? ' — PROVISOIRE' : '') + ' — page ', { size: 15, color: COUL.gris }),
+          t(L('FIDAL Notaires — Rapport d’audit ', 'FIDAL Notaires — Audit report ') + (doss.reference || '') + (provisoire ? L(' — PROVISOIRE', ' — DRAFT') : '') + ' — page ', { size: 15, color: COUL.gris, brut: true }),
           new TextRun({ children: [PageNumber.CURRENT], font: POLICE, size: 15, color: COUL.gris }),
-          t(' sur ', { size: 15, color: COUL.gris }),
+          t(L(' sur ', ' of '), { size: 15, color: COUL.gris, brut: true }),
           new TextRun({ children: [PageNumber.TOTAL_PAGES], font: POLICE, size: 15, color: COUL.gris }),
         ],
       })],
     });
+    const INTERNE = L('DOCUMENT INTERNE — NE PAS DIFFUSER', 'INTERNAL DOCUMENT — DO NOT DISTRIBUTE');
     const tete = new Header({
       children: [new Paragraph({
         alignment: AlignmentType.RIGHT,
-        children: [t((doss.denomination || '') + ' · ' + (doss.reference || ''), { size: 15, color: COUL.gris })],
-      })].concat(options.interne ? [new Paragraph({ alignment: AlignmentType.CENTER, children: [t('DOCUMENT INTERNE — NE PAS DIFFUSER', { size: 17, bold: true, color: 'A01040' })] })] : []),
+        children: [t((doss.denomination || '') + ' · ' + (doss.reference || ''), { size: 15, color: COUL.gris, brut: true })],
+      })].concat(options.interne ? [new Paragraph({ alignment: AlignmentType.CENTER, children: [t(INTERNE, { size: 17, bold: true, color: 'A01040', brut: true })] })] : []),
     });
-    const teteUne = options.interne ? new Header({ children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [t('DOCUMENT INTERNE — NE PAS DIFFUSER', { size: 17, bold: true, color: 'A01040' })] })] }) : null;
+    const teteUne = options.interne ? new Header({ children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [t(INTERNE, { size: 17, bold: true, color: 'A01040', brut: true })] })] }) : null;
 
     return new Document({
       creator: 'MARTEAU — FIDAL Notaires',
-      title: 'Rapport d\u2019audit ' + (doss.reference || ''),
+      title: L('Rapport d’audit ', 'Audit report ') + (doss.reference || ''),
       styles: {
         default: { document: { run: { font: POLICE, size: 20 } } },
         paragraphStyles: [
@@ -662,9 +1039,9 @@
 
   function nomFichier(d, options = {}) {
     const doss = d.dossier || {};
-    const nom = String(doss.denomination || doss.siren || 'dossier').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    const nom = String(doss.denomination || doss.siren || 'dossier').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
     const jour = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    return 'Rapport_audit_' + (doss.reference || '') + '_' + nom + '_' + jour + (options.interne ? '_interne' : options.client ? '_client' : '') + '.docx';
+    return 'Rapport_audit_' + (doss.reference || '') + '_' + nom + '_' + jour + (options.interne ? '_interne' : options.client ? '_client' : '') + (options.lang === 'en' ? '_EN' : '') + '.docx';
   }
 
   // Dans le navigateur : fabrique le fichier et le télécharge.
@@ -680,7 +1057,7 @@
     return a.download;
   }
 
-  const api = { construireRapport, telechargerRapport, nomFichier, VERSION: '1.0' };
+  const api = { construireRapport, telechargerRapport, nomFichier, VERSION: '2.0' };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   racine.MarteauRapport = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -826,6 +1203,8 @@ function compteurAutorisationM(d) {
 function compteurRapportHtml(d) {
   const au = compteurAutorisationM(d), ok = ['libre', 'accorde', 'leve'].includes(au.etat), clos = Boolean(d.dossier.clos_le);
   let h = '<button class="sec" id="rapport-client"' + (ok ? '' : ' disabled') + ' title="' + e(au.message) + '">Rapport client (Word)</button>'
+    // 08/12/2026 — même contrôle de sortie que le rapport client (reprise de VITIS)
+    + ' <button class="sec" id="rapport-client-en"' + (ok ? '' : ' disabled') + ' title="' + e(au.message) + '">Rapport client en anglais (Word)</button>'
     + ' <span class="att">' + e(au.message) + '</span>';
   if (clos) return h;
   const g = (geste, lib, plein) => ' <button class="' + (plein ? 'sec' : 'cpt-g') + '" type="button" data-geste="' + geste + '">' + lib + '</button>';
@@ -1985,23 +2364,26 @@ async function afficherEtat(ref) {
     const b = $('#rapport-word'); b.disabled = true; const avant = b.textContent; b.textContent = 'Rédaction du rapport…';
     try {
       if (!window.MarteauRapport) throw new Error('module rapport non chargé, rechargez la page');
-      const nom = await window.MarteauRapport.telechargerRapport(d, { interne: true });
+      const nom = await window.MarteauRapport.telechargerRapport(d, { interne: true, taux: compteurDossier(d).nonAnalyse ? null : compteurDossier(d).pc });
       b.textContent = 'Rapport téléchargé ✓'; b.title = nom;
     } catch (err) { b.textContent = avant; alert('Rapport impossible : ' + err.message); }
     finally { b.disabled = false; setTimeout(() => { b.textContent = avant; }, 3000); }
   });
   // 21/11/2026 (lot 7) — rapport client et gestes de la ligne (levée du blocage, accord du notaire, seuil)
-  { const bc = $('#rapport-client');
+  [['#rapport-client', 'fr'], ['#rapport-client-en', 'en']].forEach(([sel, lang]) => { const bc = $(sel);
     if (bc) bc.addEventListener('click', async () => {
       if (!['libre', 'accorde', 'leve'].includes(compteurAutorisationM(d).etat)) return;
-      bc.disabled = true; const avant = bc.textContent; bc.textContent = 'Rédaction du rapport…';
+      bc.disabled = true; const avant = bc.textContent; bc.textContent = lang === 'en' ? 'Rédaction du rapport anglais…' : 'Rédaction du rapport…';
       try {
         if (!window.MarteauRapport) throw new Error('module rapport non chargé, rechargez la page');
-        const nom = await window.MarteauRapport.telechargerRapport(d, { client: true });
+        const cc = compteurDossier(d);
+        const nom = await window.MarteauRapport.telechargerRapport(d, { client: true, lang, taux: cc.nonAnalyse ? null : cc.pc });
         bc.textContent = 'Rapport téléchargé ✓'; bc.title = nom;
       } catch (err) { bc.textContent = avant; alert('Rapport impossible : ' + err.message); }
       finally { bc.disabled = false; setTimeout(() => { bc.textContent = avant; }, 3000); }
     });
+  });
+  {
     document.querySelectorAll('#sec-rapport-client button[data-geste]').forEach((b) => b.addEventListener('click', async () => {
       b.disabled = true;
       try { await compteurGesteM(ref, d, b.dataset.geste, null, quiDem()); await afficherEtat(ref); }
