@@ -115,6 +115,8 @@
   .cpt-listes { margin: 8px 0 0; padding: 8px 12px; border: 1px solid #dde2e8; border-radius: 6px; background: #fff; font-size: 13px; font-weight: 400; }
   .cpt-listes h5 { margin: 8px 0 4px; font-size: 12px; letter-spacing: .4px; text-transform: uppercase; color: #33838B; }
   .cpt-listes h5:first-child { margin-top: 0; }
+  .cpt-grp { margin: 0 0 8px; } .cpt-grp summary { cursor: pointer; font-weight: 600; color: #0F2238; }
+  .cpt-tab { border-collapse: collapse; margin-top: 6px; } .cpt-tab td { padding: 2px 8px 2px 0; vertical-align: middle; }
   .cpt-listes h5 .n, .cpt-listes .cpt-fam .n { margin-left: 6px; color: #5b6573; font-weight: 600; text-transform: none; letter-spacing: 0; }
   .cpt-listes .cpt-fam { margin: 6px 0 2px; font-weight: 600; }
   .cpt-listes ul { list-style: none; margin: 0 0 6px; padding: 0; }
@@ -716,8 +718,10 @@
        F7 une carte des communes visées par un arrêté termites ou mérule (XYLO) ;
        F8 zonages réglementaires des plans de prévention (Géorisques).
      Cadrage : par COMMUNE ; trop de parcelles ou trop étendue → par SECTION ;
-     section encore trop étendue → par SECTEUR (découpage géographique : MARTEAU
-     n'a pas encore de groupes). Plafond de 10 cadrages par famille, les plus
+     section encore trop étendue → par GROUPE (08/12/2026, arbitrage de JFD :
+     les groupes repris de FUSION ou calculés par la bibliothèque commune
+     remplacent les secteurs). Le secteur (grille de 1 600 m) ne sert plus que
+     de repli pour des parcelles qui n'auraient pas encore de groupe. Plafond de 10 cadrages par famille, les plus
      chargés ; les autres sont nommés, « à consulter sur la carte interactive ».
      Les noms de couches Géorisques et IGN sont ceux vérifiés par RISQUES
      (GetCapabilities, api/carte.mjs).
@@ -773,7 +777,7 @@
   const trop = (geos, n) => { const t = etendue(geos); return n > CARTE.SEUIL_N || Math.max(t.lM, t.hM) > CARTE.SEUIL_M; };
 
   // découpage en cadrages : commune → sections → secteurs
-  function decouper(parcelles, geo) {
+  function decouper(parcelles, geo, LL) {
     const parCommune = new Map();
     parcelles.forEach((p) => { if (!geo[p.ref]) return; const k = p.insee; if (!parCommune.has(k)) parCommune.set(k, []); parCommune.get(k).push(p); });
     const cadrages = [];
@@ -785,9 +789,13 @@
       parSection.forEach((ls, s) => {
         const gs = ls.map((p) => geo[p.ref]);
         if (!trop(gs, ls.length)) { cadrages.push({ nom: nomC + ', section ' + s, parcelles: ls }); return; }
-        // secteurs : grille de SEUIL_M mètres sur l'emprise de la section
-        const t = etendue(gs), cases = new Map();
-        ls.forEach((p) => {
+        // 08/12/2026 — par GROUPE ; secteurs seulement pour les parcelles encore sans groupe
+        const parGroupe = new Map(), sansG = [];
+        ls.forEach((p) => { if (p.groupe == null) { sansG.push(p); return; } if (!parGroupe.has(p.groupe)) parGroupe.set(p.groupe, []); parGroupe.get(p.groupe).push(p); });
+        [...parGroupe.entries()].sort((a, b) => a[0] - b[0]).forEach(([gn, lg]) => cadrages.push({ nom: nomC + LL(', section ', ', section ') + s + LL(', groupe ', ', group ') + String(gn).padStart(4, '0'), parcelles: lg }));
+        if (!sansG.length) return;
+        const t = etendue(sansG.map((p) => geo[p.ref])), cases = new Map();
+        sansG.forEach((p) => {
           const pt = points(geo[p.ref])[0] || [t.lonMin, t.latMin];
           const k = Math.floor((pt[0] - t.lonMin) * t.kx / CARTE.SEUIL_M) + '-' + Math.floor((pt[1] - t.latMin) * t.ky / CARTE.SEUIL_M);
           if (!cases.has(k)) cases.set(k, []); cases.get(k).push(p);
@@ -862,7 +870,7 @@
         } catch (e) { out.erreurs.push('contours de ' + insee + ' indisponibles'); }
       }
     }
-    const cadrages = decouper(parcelles, geo).map((c) => Object.assign(c, { cadre: cadrer(c.parcelles.map((p) => geo[p.ref])) }));
+    const cadrages = decouper(parcelles, geo, LL).map((c) => Object.assign(c, { cadre: cadrer(c.parcelles.map((p) => geo[p.ref])) }));
     const socs = [...new Set(parcelles.map((p) => p.siren).filter((s) => s && s !== audite))];
     const teinteSoc = (s) => (s === audite ? '#A01040' : TEINTES_SOC[socs.indexOf(s) % TEINTES_SOC.length]);
     const nomSoc = (s) => ((d.societes || []).find((x) => x.siren === s) || {}).denomination || s || 'inconnu';
@@ -1135,6 +1143,9 @@
     });
     familles.filter((f) => !(f.voyants || []).length).forEach((f) => manque.push([f.numero + '. ' + famLib(f), L('famille non encore analysée', 'family not yet analysed')]));
     (d.appels || []).filter((a) => a.statut && a.statut !== 'ok').forEach((a) => manque.push([L('Source ', 'Source ') + String(a.source || '').toUpperCase(), (a.statut === 'lent' ? L('réponse lente', 'slow response') : L('sans réponse', 'no response')) + (a.dernier_essai ? L(' au ', ' at ') + dateFr(a.dernier_essai) : '')]));
+    // 08/12/2026 — compteur par groupe : le rapport ne cite que les groupes incomplets
+    (options.groupesIncomplets || []).forEach((g) => manque.push([L('Groupe ', 'Group ') + String(g.numero).padStart(4, '0') + ' — ' + String(g.nom || '').replace(/^Groupe \d{4} — /, ''),
+      L('justificatifs : ', 'supporting evidence: ') + g.pc + ' % — ' + g.incomplets.length + L(' information(s) à compléter', ' item(s) to be completed')]));
     if (!d.risques) manque.push([L('État des risques du portefeuille (RISQUES)', 'Portfolio risk report (RISQUES)'), L('non commandé', 'not ordered')]);
     ouvertes.forEach((r) => manque.push([EN ? RESERVE_EN[r.code] || r.libelle || r.code : r.libelle || r.code, L('réserve ouverte', 'open reservation')]));
     corps.push(titre(L('Ce qui manque encore pour conclure', 'What is still needed to conclude'), 2));
@@ -1372,7 +1383,7 @@ function compteurDossier(d) {
     const geste = nature === 'ok' ? null : (nature === 'grave' || nature === 'divergence') ? levees[id] : main[id];
     const etatInfo = geste ? 'main' : nature;
     c[etatInfo]++;
-    c.infos.push({ id, etat: etatInfo, nature, geste: geste || null, famille: f.numero, familleLib: f.libelle, texte: v.texte });
+    c.infos.push({ id, etat: etatInfo, nature, geste: geste || null, famille: f.numero, familleLib: f.libelle, texte: v.texte, groupe: v.groupe == null ? null : v.groupe });
   }));
   c.nonAnalyse = !c.total;
   c.ok += c.main;
@@ -1380,6 +1391,35 @@ function compteurDossier(d) {
   c.incomplets = c.orange + c.carmin; c.divergences = c.divergence + c.grave;
   c.pc = c.total ? Math.floor(100 * c.ok / c.total) : 0;
   return c;
+}
+/* 08/12/2026 — COMPTEUR PAR GROUPE (arbitrage de JFD) : le total du dossier reste en tête ; le détail par groupe
+   est REPLIÉ, il se déplie d'un clic ; le rapport ne cite que les groupes incomplets. Une information est
+   rattachée au groupe de la parcelle que vise son voyant ; celles qui ne visent aucune parcelle (société,
+   registre, dossier) sont « communes au dossier » et ne pèsent sur aucun groupe en particulier. */
+function compteurParGroupe(d, c) {
+  c = c || compteurDossier(d);
+  const lignes = (d.groupes || []).map((g) => {
+    const infos = c.infos.filter((i) => i.groupe === g.numero);
+    const ok = infos.filter((i) => i.etat === 'ok' || i.etat === 'main').length;
+    const carmin = infos.filter((i) => i.etat === 'grave').length;
+    return { numero: g.numero, nom: g.nom, source: g.source, parcelles: g.parcelles, total: infos.length, ok,
+      carmin, orange: infos.length - ok - carmin, nonAnalyse: !infos.length, pc: infos.length ? Math.floor(100 * ok / infos.length) : 0,
+      incomplets: infos.filter((i) => i.etat !== 'ok' && i.etat !== 'main') };
+  });
+  const communes = c.infos.filter((i) => i.groupe == null);
+  return { lignes, communes: communes.length, communesIncompletes: communes.filter((i) => i.etat !== 'ok' && i.etat !== 'main').length };
+}
+function compteurGroupesHtml(d, c) {
+  const G = compteurParGroupe(d, c);
+  if (!G.lignes.length) return '<details class="cpt-grp"><summary>Détail par groupe</summary><p class="vide">Les groupes du dossier ne sont pas encore constitués.</p></details>';
+  const nInc = G.lignes.filter((g) => g.incomplets.length).length;
+  return '<details class="cpt-grp"><summary>Détail par groupe — ' + G.lignes.length + ' groupe' + (G.lignes.length > 1 ? 's' : '')
+    + (nInc ? ', dont ' + nInc + ' incomplet' + (nInc > 1 ? 's' : '') : ', tous complets') + '</summary><table class="cpt-tab"><tbody>'
+    + G.lignes.map((g) => '<tr><td>' + camembertSvg(g, 26) + '</td><td><b>' + String(g.numero).padStart(4, '0') + '</b> ' + e(String(g.nom || '').replace(/^Groupe \d{4} — /, ''))
+      + ' <span style="color:#5b6573">· ' + g.parcelles + ' parcelle' + (g.parcelles > 1 ? 's' : '') + (g.source === 'FUSION' ? ' · repris de FUSION' : '') + '</span></td><td>'
+      + (g.nonAnalyse ? '<span style="color:#5b6573">aucune information propre au groupe</span>' : g.incomplets.length ? g.incomplets.length + ' à compléter' : 'complet') + '</td></tr>').join('')
+    + '</tbody></table><p class="vide" style="margin:4px 0 0">Informations communes au dossier (société, registres) : ' + G.communes
+    + (G.communesIncompletes ? ', dont ' + G.communesIncompletes + ' à compléter' : '') + '.</p></details>';
 }
 function camembertSvg(c, taille) {
   const T = taille || 46, R = T / 2, ep = Math.max(5, T * 0.2), r = R - ep / 2, P = 2 * Math.PI * r;
@@ -1405,13 +1445,13 @@ function compteurHtml(c, taille) {
 // familles qui en comptent le plus en tête) et les SOURCES DIVERGENTES (les graves d'abord). Jamais le nom d'une
 // couleur : une pastille. Depuis le lot 7 (21/11/2026, migration 014) : « Valider à la main », « Lever » et
 // « Annuler » sur chaque ligne, motif obligatoire, inscrits au journal ; divergence grave : sous code.
-function compteurListesHtml(c, clos) {
+function compteurListesHtml(c, clos, d) {
   const past = (coul) => '<span class="cpt-past" style="background:' + CPT_COUL[coul] + '"></span>';
   const bouton = (i, geste, lib) => clos ? '' : ' <button class="cpt-g" type="button" data-geste="' + geste + '" data-info="' + e(i.id) + '">' + lib + '</button>';
   const sans = c.infos.filter((i) => i.etat === 'sans' || i.etat === 'incomplet');
   const fam = new Map();
   sans.forEach((i) => { if (!fam.has(i.famille)) fam.set(i.famille, { lib: i.familleLib, infos: [] }); fam.get(i.famille).infos.push(i); });
-  let h = '<div class="cpt-listes"><h5>Informations sans pièce <span class="n">' + sans.length + '</span></h5>';
+  let h = '<div class="cpt-listes">' + (d ? compteurGroupesHtml(d, c) : '') + '<h5>Informations sans pièce <span class="n">' + sans.length + '</span></h5>';
   if (!sans.length) h += '<p class="vide">Aucune.</p>';
   [...fam.entries()].sort((a, b) => b[1].infos.length - a[1].infos.length || a[0] - b[0]).forEach(([num, f]) => {
     h += '<div class="cpt-fam">' + num + '. ' + e(f.lib) + '<span class="n">' + f.infos.length + '</span></div><ul>'
@@ -2097,6 +2137,74 @@ function chargerAnonymisation() {
   });
   return anonymisationPrete;
 }
+/* =====================================================================
+   GROUPES (08/12/2026, arbitrages vocaux de JFD)
+   À chaque ouverture du dossier, MARTEAU compare ses groupes à FUSION :
+   FUSION l'emporte toujours, toute discordance est alignée d'office et
+   inscrite au journal (le serveur relit FUSION en détail avant d'aligner).
+   Les parcelles que FUSION ne couvre pas sont regroupées ICI par la
+   bibliothèque commune FidalGroupes (dépôt FIDAL-NOTAIRES/groupes, mêmes
+   règles que FUSION), sur les contours servis par REDPAR. Elles ne sont
+   recalculées que si l'une d'elles n'a pas encore de groupe ou si son
+   numéro entre en conflit avec un groupe de FUSION.
+   ===================================================================== */
+const GROUPES_BIB = 'https://groupes-livid.vercel.app/groupes.js';
+let groupesPrete = null;
+function chargerGroupes() {
+  if (window.FidalGroupes) return Promise.resolve(window.FidalGroupes);
+  if (!groupesPrete) groupesPrete = new Promise((ok, ko) => {
+    const s = document.createElement('script');
+    s.src = GROUPES_BIB;
+    s.onload = () => (window.FidalGroupes ? ok(window.FidalGroupes) : ko(new Error('bibliothèque des groupes illisible')));
+    s.onerror = () => { groupesPrete = null; ko(new Error('bibliothèque des groupes injoignable')); };
+    document.head.appendChild(s);
+  });
+  return groupesPrete;
+}
+const normeRef = (c) => String(c == null ? '' : c).replace(/\s+/g, '').toUpperCase();
+const groupesEnCours = new Set(), groupesRelecture = new Set();   // pas deux synchronisations à la fois ; pas de nouvelle synchronisation sur la relecture qui la suit
+async function synchroniserGroupes(ref, qui) {
+  const appel = async (corps) => {
+    const r = await fetch(DOSSIER, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ action: 'groupes', dossier: ref }, corps)) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.erreur || 'groupes : erreur ' + r.status);
+    return j;
+  };
+  const L = await appel({ etape: 'lire' });
+  const aff = (L.fusion && L.fusion.affectation) || {}, parcelles = L.parcelles || [];
+  if (!parcelles.length) return { changements: 0 };
+  const numsFusion = new Set(Object.values(aff));
+  const couvertes = parcelles.filter((p) => aff[normeRef(p.ref)] != null);
+  const hors = parcelles.filter((p) => aff[normeRef(p.ref)] == null);
+  const fusionBouge = couvertes.some((p) => p.groupe !== aff[normeRef(p.ref)]);
+  const aRecalculer = hors.some((p) => p.groupe == null || numsFusion.has(p.groupe));
+  if (!fusionBouge && !aRecalculer) return { changements: 0 };
+
+  let groupes = [], version = null;
+  if (aRecalculer && hors.length) {
+    const G = await chargerGroupes();
+    // contours REDPAR, par commune, par paquets de 250 (comme les cartes du rapport)
+    const geo = {}, parInsee = new Map();
+    hors.forEach((p) => { if (!parInsee.has(p.insee)) parInsee.set(p.insee, []); parInsee.get(p.insee).push(p.ref); });
+    for (const [insee, refs] of parInsee) for (let i = 0; i < refs.length; i += 250) {
+      try {
+        const rr = await fetch(REDPAR + '/api/geo?insee=' + insee + '&contours=1&ids=' + encodeURIComponent(refs.slice(i, i + 250).join(',')));
+        if (rr.ok) { const j = await rr.json(); Object.keys(j.geo || {}).forEach((k) => { if (j.geo[k].contour) geo[k] = j.geo[k].contour; }); }
+      } catch (e) { /* parcelle sans contour : groupe à elle seule, dit par la bibliothèque */ }
+    }
+    // les groupes de MARTEAU sont numérotés à la suite de ceux de FUSION
+    const premier = Math.max(0, ...numsFusion) + 1;
+    const r = G.regrouper(hors.map((p) => ({ ref: p.ref, commune: p.insee, nomCommune: p.commune, geometrie: geo[p.ref] || null })), { premier });
+    groupes = r.groupes.map((g) => ({ numero: g.numero, refs: g.refs }));
+    version = r.version;
+  } else {
+    // parcelles hors FUSION déjà groupées : leur découpage est conservé tel quel
+    const m = new Map();
+    hors.forEach((p) => { if (!m.has(p.groupe)) m.set(p.groupe, []); m.get(p.groupe).push(p.ref); });
+    groupes = [...m].map(([numero, refs]) => ({ numero, refs }));
+  }
+  return appel({ etape: 'enregistrer', groupes, version, qui });
+}
 const LIBELLE_CLAUSE = { indexation: 'indexation', changement_controle: 'changement de contrôle', droit_preference: 'droit de préférence' };
 function estimation(extraits) {
   const car = extraits.reduce((n, x) => n + x.texte.length, 0);
@@ -2382,6 +2490,14 @@ async function afficherEtat(ref) {
   if (!r.ok) { $('#etat-res').innerHTML = '<div class="alerte">' + e(d.erreur) + '</div>'; return; }
   DERNIER_ETAT = d;
   $('#titre-dossier').textContent = 'Dossier ' + d.dossier.reference + ' — ' + (d.dossier.denomination || d.dossier.siren);
+  // 08/12/2026 — groupes : comparaison avec FUSION à chaque ouverture, alignement d'office, puis relecture
+  if (!d.dossier.clos_le && !groupesEnCours.has(ref) && !groupesRelecture.delete(ref)) {
+    groupesEnCours.add(ref);
+    const quiG = ((($('#collab') || {}).value || ($('#assoc') || {}).value || 'MARTEAU') + '').trim().toUpperCase();
+    synchroniserGroupes(ref, quiG).then((r) => {
+      if (r && r.changements && DERNIER_ETAT && DERNIER_ETAT.dossier.reference === ref) { groupesRelecture.add(ref); afficherEtat(ref); }
+    }).catch((err) => console.warn('[MARTEAU] groupes :', err.message)).finally(() => groupesEnCours.delete(ref));
+  }
 
   // Les jauges du haut de page prennent les valeurs réelles.
   const jp = d.jauges.pieces, jr = d.jauges.reserves;
@@ -2414,7 +2530,7 @@ async function afficherEtat(ref) {
       ev.preventDefault();
       const deja = $('#tete-dossier .cpt-listes');
       if (deja) { deja.remove(); return; }
-      zc.insertAdjacentHTML('afterend', compteurListesHtml(compteurDossier(d), Boolean(d.dossier.clos_le)));
+      zc.insertAdjacentHTML('afterend', compteurListesHtml(compteurDossier(d), Boolean(d.dossier.clos_le), d));
       $('#tete-dossier .cpt-listes').querySelectorAll('button[data-geste]').forEach((b) => b.addEventListener('click', async () => {
         b.disabled = true;
         try { await compteurGesteM(ref, d, b.dataset.geste, b.dataset.info, quiDem()); await afficherEtat(ref); const z2 = $('#tete-dossier [data-cpt]'); if (z2) z2.click(); }
@@ -2623,7 +2739,7 @@ async function afficherEtat(ref) {
     try {
       if (!window.MarteauRapport) throw new Error('module rapport non chargé, rechargez la page');
       const cartes = await window.MarteauRapport.preparerCartes(d, (x) => { b.textContent = x; }, 'fr').catch((x) => ({ erreurs: [x.message] }));
-      const nom = await window.MarteauRapport.telechargerRapport(d, { interne: true, cartes, taux: compteurDossier(d).nonAnalyse ? null : compteurDossier(d).pc });
+      const nom = await window.MarteauRapport.telechargerRapport(d, { interne: true, cartes, taux: compteurDossier(d).nonAnalyse ? null : compteurDossier(d).pc, groupesIncomplets: compteurParGroupe(d).lignes.filter((g) => g.incomplets.length) });
       b.textContent = 'Rapport téléchargé ✓'; b.title = nom;
     } catch (err) { b.textContent = avant; alert('Rapport impossible : ' + err.message); }
     finally { b.disabled = false; setTimeout(() => { b.textContent = avant; }, 3000); }
@@ -2637,7 +2753,7 @@ async function afficherEtat(ref) {
         if (!window.MarteauRapport) throw new Error('module rapport non chargé, rechargez la page');
         const cc = compteurDossier(d);
         const cartes = await window.MarteauRapport.preparerCartes(d, (x) => { bc.textContent = x; }, lang).catch((x) => ({ erreurs: [x.message] }));
-        const nom = await window.MarteauRapport.telechargerRapport(d, { client: true, lang, cartes, taux: cc.nonAnalyse ? null : cc.pc });
+        const nom = await window.MarteauRapport.telechargerRapport(d, { client: true, lang, cartes, taux: cc.nonAnalyse ? null : cc.pc, groupesIncomplets: compteurParGroupe(d, cc).lignes.filter((g) => g.incomplets.length) });
         bc.textContent = 'Rapport téléchargé ✓'; bc.title = nom;
       } catch (err) { bc.textContent = avant; alert('Rapport impossible : ' + err.message); }
       finally { bc.disabled = false; setTimeout(() => { bc.textContent = avant; }, 3000); }
