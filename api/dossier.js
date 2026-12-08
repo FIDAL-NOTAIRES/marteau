@@ -529,6 +529,8 @@ export default async function handler(req, res) {
       // 08/12/2026 — cartes par famille du rapport : relais d'images et données des parcelles
       if (q.relais) return await relais(res, String(q.relais));
       if (String(q.cartes ?? '') === '1') return await donneesCartes(res, String(q.dossier ?? '').trim());
+      // 08/12/2026 — synthèse de la réunion d'équipe (tâche planifiée du jeudi), protégée par une clé
+      if (String(q.synthese ?? '') === '1') return await synthese(res, q);
       const ref = String(q.dossier ?? '').trim();
       if (!ref) return res.status(400).json({ erreur: 'dossier requis, ou liste=1' });
       return await lire(res, ref);
@@ -1004,6 +1006,101 @@ async function lire(res, ref) {
       chaine: ruptures.length ? { etat: 'ROMPUE', ruptures } : { etat: 'intègre' },
       tete,
     },
+  });
+}
+
+// =====================================================================
+// synthese — 08/12/2026 (arbitrages de JFD, vocal du soir et PC 21 h 20)
+// =====================================================================
+//
+// La RÉUNION D'ÉQUIPE se tient le jeudi, une semaine sur deux. Une tâche planifiée (hors appli) appelle ici
+// GET /api/dossier?synthese=1&associe=<initiales ou nom>&cle=<MARTEAU_CLE_SYNTHESE> et dépose dans la boîte de
+// l'associé un BROUILLON de courriel pour son équipe ; c'est l'associé qui l'envoie. Règles tranchées :
+//   • un courriel PAR ASSOCIÉ, sur les seuls dossiers dont il est en charge, adressé à son équipe ;
+//   • classé PAR COLLABORATEUR ; pour chaque dossier UNE LIGNE DE SYNTHÈSE puis les POINTS À TRAITER ;
+//   • RIEN DE SENSIBLE dans le corps : ni nom de personne ni montant — libellés fixes des voyants, des pièces et
+//     des réserves ; le détail reste derrière le LIEN vers le dossier (#AAAA-NNNN), sous connexion ;
+//   • fabriqué PAR LE CODE, sans IA.
+// La clé (variable Vercel MARTEAU_CLE_SYNTHESE, 24 caractères au moins) est exigée : sans elle, rien ne sort.
+// Les adresses de l'associé et de son équipe sont lues dans CARNET (clé de lecture déjà donnée à MARTEAU).
+
+const NOM_COUL = { carmin: 'discordance', orange: 'point en cours', jaune: 'élément à obtenir' };
+const plur = (n, un, plusieurs) => n + ' ' + (n > 1 ? plusieurs : un);
+const sansAccent = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+function trouverPersonne(personnes, nom) {
+  const n = sansAccent(nom); if (!n) return null;
+  return personnes.find((p) => sansAccent(p.initiales) === n)
+    || personnes.find((p) => sansAccent(p.prenom + ' ' + p.nom) === n || sansAccent(p.nom + ' ' + p.prenom) === n)
+    || personnes.find((p) => sansAccent(p.nom) === n) || null;
+}
+async function annuaire() {
+  const url = String(process.env.CARNET_URL || '').replace(/\/+$/, ''), cle = process.env.CARNET_CLE || '';
+  if (!url || !cle) return [];
+  try {
+    const r = await fetch(url + '/api/carnet?action=lecture', { headers: { 'X-Carnet-Cle': cle } });
+    const d = await r.json().catch(() => ({}));
+    return r.ok ? (d.personnes || []).filter((p) => p && p.actif !== false) : [];
+  } catch { return []; }
+}
+
+async function synthese(res, q) {
+  res.setHeader('Cache-Control', 'no-store');
+  const attendu = String(process.env.MARTEAU_CLE_SYNTHESE || '');
+  if (attendu.length < 24) return res.status(503).json({ erreur: 'synthèse fermée : MARTEAU_CLE_SYNTHESE absente sur le projet (24 caractères au moins)' });
+  if (String(q.cle ?? '') !== attendu) { await new Promise((ok) => setTimeout(ok, 600)); return res.status(403).json({ erreur: 'clé refusée' }); }
+  const associe = String(q.associe ?? '').trim();
+  if (!associe) return res.status(400).json({ erreur: 'associe requis (initiales ou nom)' });
+
+  const sql = db();
+  const personnes = await annuaire();
+  const pAssocie = trouverPersonne(personnes, associe);
+  const noms = new Set([sansAccent(associe)]);
+  if (pAssocie) { noms.add(sansAccent(pAssocie.initiales)); noms.add(sansAccent(pAssocie.prenom + ' ' + pAssocie.nom)); noms.add(sansAccent(pAssocie.nom)); }
+  const ouverts = (await sql`
+    SELECT id, reference, denomination_tete, associe_en_charge, collaborateur, ouvert_le, delai_audit_jours, date_signature_prevue
+      FROM marteau_dossier WHERE clos_le IS NULL ORDER BY reference`).filter((d) => noms.has(sansAccent(d.associe_en_charge)));
+
+  const base = String(process.env.MARTEAU_URL || 'https://marteau-rho.vercel.app').replace(/\/+$/, '');
+  const parCollab = new Map();
+  for (const d of ouverts) {
+    const voyants = await sql`
+      SELECT v.couleur, r.famille, r.libelle FROM marteau_voyant v JOIN marteau_voyant_ref r ON r.id = v.voyant_ref_id
+       WHERE v.dossier_id = ${d.id} AND v.couleur IN ('carmin','orange') ORDER BY CASE v.couleur WHEN 'carmin' THEN 0 ELSE 1 END, r.famille, r.rang`;
+    const nb = (await sql`SELECT v.couleur, count(*)::int AS n FROM marteau_voyant v WHERE v.dossier_id = ${d.id} GROUP BY v.couleur`)
+      .reduce((m, x) => { m[x.couleur] = x.n; return m; }, {});
+    const pieces = await sql`
+      SELECT libelle, statut, premier_envoi_le, relances FROM marteau_piece
+       WHERE dossier_id = ${d.id} AND statut IN ('demandee','relancee','demandable','a_saisir') ORDER BY famille, libelle`;
+    const reserves = await sql`SELECT libelle FROM marteau_reserve WHERE dossier_id = ${d.id} AND levee_le IS NULL ORDER BY id`;
+    const ech = echeanceAudit(d.ouvert_le, d.delai_audit_jours);
+    const morceaux = [];
+    if (nb.carmin) morceaux.push(plur(nb.carmin, 'discordance', 'discordances'));
+    if (nb.orange) morceaux.push(plur(nb.orange, 'point en cours', 'points en cours'));
+    if (pieces.length) morceaux.push(plur(pieces.length, 'pièce à obtenir', 'pièces à obtenir'));
+    if (reserves.length) morceaux.push(plur(reserves.length, 'réserve ouverte', 'réserves ouvertes'));
+    const ligne = (morceaux.length ? morceaux.join(', ') : 'rien en attente')
+      + (ech ? ' — échéance de l\'audit le ' + new Date(ech).toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris' }) : '')
+      + (d.date_signature_prevue ? ' — signature prévue le ' + new Date(d.date_signature_prevue).toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris' }) : '');
+    const points = [
+      ...voyants.map((v) => 'Famille ' + v.famille + ' — ' + v.libelle + ' : ' + NOM_COUL[v.couleur]),
+      ...pieces.map((x) => x.libelle + ' : ' + (x.statut === 'a_saisir' ? 'à requérir par l\'étude'
+        : x.statut === 'demandable' ? 'jamais demandée' : 'demandée' + (x.relances ? ', ' + plur(x.relances, 'relance', 'relances') : '') + ', non reçue')),
+      ...reserves.map((x) => 'Réserve ouverte : ' + x.libelle),
+    ];
+    const cle = sansAccent(d.collaborateur) || '—';
+    if (!parCollab.has(cle)) {
+      const p = trouverPersonne(personnes, d.collaborateur);
+      parCollab.set(cle, { nom: p ? (p.prenom + ' ' + p.nom).trim() : (d.collaborateur || 'Sans collaborateur désigné'), courriel: p && p.courriel ? p.courriel : null, dossiers: [] });
+    }
+    parCollab.get(cle).dossiers.push({ reference: d.reference, denomination: d.denomination_tete || '', ligne, points, lien: base + '/#' + d.reference });
+  }
+  const collaborateurs = [...parCollab.values()].sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
+  return res.status(200).json({
+    outil: 'MARTEAU', genere_le: new Date().toISOString(),
+    associe: { cle: associe, nom: pAssocie ? (pAssocie.prenom + ' ' + pAssocie.nom).trim() : associe, courriel: pAssocie && pAssocie.courriel ? pAssocie.courriel : null },
+    destinataires: [...new Set(collaborateurs.map((c) => c.courriel).filter(Boolean))],
+    sans_courriel: collaborateurs.filter((c) => !c.courriel).map((c) => c.nom),
+    dossiers: ouverts.length, collaborateurs,
   });
 }
 
