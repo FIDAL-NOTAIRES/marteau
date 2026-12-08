@@ -1078,6 +1078,28 @@
     if (EN) corps.push(p([t('Areas are given in hectares (ha), ares (a) and centiares (ca), as in French land records: 1 hectare = 2.471 acres; 1 are = 100 m².', { size: 18, italics: true, color: COUL.gris, brut: true })], { before: 120 }));
     corps.push(new Paragraph({ children: [new PageBreak()] }));
 
+    // ---------- Ce qui a changé depuis le dernier audit (08/12/2026, arbitrage de JFD, vocal) — en TÊTE du rapport relancé :
+    // voyants aggravés, apparus, améliorés, disparus, puis pièces reçues depuis. Absente au premier audit.
+    const ec = d.ecarts || {};
+    if (ec.disponible) {
+      const SENS = { aggrave: ['Aggravé', 'Worse'], apparu: ['Nouveau', 'New'], ameliore: ['Amélioré', 'Better'], disparu: ['Plus relevé', 'No longer found'] };
+      corps.push(titre(L('Ce qui a changé depuis le dernier audit', 'What has changed since the last audit'), 1, 'm_ecarts'));
+      corps.push(p(EN ? 'Comparison with the audit of ' + dateFr(ec.depuis) + '. ' + pl((ec.voyants || []).length, 'point has', 'points have') + ' changed; ' + pl((ec.pieces_recues || []).length, 'document has', 'documents have') + ' been received since.'
+        : 'Comparaison avec l’audit du ' + dateFr(ec.depuis) + '. ' + (ec.voyants || []).length + ' point(s) ont changé ; ' + (ec.pieces_recues || []).length + ' pièce(s) reçue(s) depuis.', { after: 160 }));
+      if ((ec.voyants || []).length) {
+        const famDe = (n) => familles.find((f) => f.numero === n) || { numero: n, libelle: '' };
+        corps.push(tableau([4300, 1500, 1700, LARGEUR - 7500], ec.voyants.map((x) => [
+          x.famille + '. ' + famLib(famDe(x.famille)) + ' — ' + voyLib({ voyant: x.voyant, libelle: x.libelle }),
+          x.avant ? caseCouleur(x.avant, 1500) : cellule('—', 1500, { size: 18, color: COUL.gris }), x.apres ? caseCouleur(x.apres, 1700) : cellule('—', 1700, { size: 18, color: COUL.gris }),
+          cellule(SENS[x.sens][EN ? 1 : 0], LARGEUR - 7500, { size: 18, bold: x.sens === 'aggrave' || x.sens === 'apparu', color: x.sens === 'aggrave' ? COUL.carmin : '1A1A1A' }),
+        ]), [L('Point', 'Item'), L('Au dernier audit', 'Last audit'), L('Aujourd’hui', 'Today'), L('Évolution', 'Change')]));
+      } else corps.push(p(L('Aucun voyant n’a changé depuis le dernier audit.', 'No indicator has changed since the last audit.'), { italics: true }));
+      corps.push(titre(L('Pièces reçues depuis le dernier audit', 'Documents received since the last audit'), 2));
+      if ((ec.pieces_recues || []).length) corps.push(tableau([LARGEUR - 2200, 2200], ec.pieces_recues.map((x) => [pieceLib(x), dateFr(x.le)]), [L('Pièce', 'Document'), L('Reçue le', 'Received on')]));
+      else corps.push(p(L('Aucune pièce reçue depuis le dernier audit.', 'No document received since the last audit.'), { italics: true }));
+      corps.push(new Paragraph({ children: [new PageBreak()] }));
+    }
+
     // ---------- Executive summary (08/12/2026, reprise de VITIS : verdict, trois points les plus lourds, ce qui manque)
     const tous = [];
     familles.forEach((f) => (f.voyants || []).forEach((v) => tous.push({ f, v })));
@@ -1156,6 +1178,7 @@
 
     // ---------- Sommaire cliquable (08/12/2026 : lien seul, sans numéro de page — arbitrage VITIS du 07/12)
     const PARTIES = [
+      ...(ec.disponible ? [['m_ecarts', L('Ce qui a changé depuis le dernier audit', 'What has changed since the last audit')]] : []),
       ['m_exec', 'Executive summary'],
       ['m_s1', L('1. Synthèse', '1. Summary')],
       ['m_s2', L('2. Analyse par famille', '2. Analysis by family')],
@@ -1326,7 +1349,7 @@
     return a.download;
   }
 
-  const api = { construireRapport, telechargerRapport, nomFichier, preparerCartes, VERSION: '2.1' };
+  const api = { construireRapport, telechargerRapport, nomFichier, preparerCartes, VERSION: '2.2' };   // 2.2 (08/12/2026) : page « Ce qui a changé depuis le dernier audit »
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   racine.MarteauRapport = api;
 })(typeof window !== 'undefined' ? window : globalThis);
