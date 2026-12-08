@@ -33,6 +33,7 @@
 //     marquer   { dossier, pieces[], qui }
 //     saisir    { dossier, pieces[], qui }
 //     histo     { dossier, etape: 'references' | 'enregistrer', resultats?, situation?, qui? }
+//     groupes   { dossier, etape: 'lire' | 'enregistrer', groupes?, version?, qui? }   (08/12/2026)
 //
 // COMPATIBILITÉ : un POST sans `action` mais avec `siren` vaut `ouvrir`,
 // et les GET de lecture sont inchangés. La façade existante continue donc
@@ -311,11 +312,12 @@ async function donneesCartes(res, ref) {
   const [d] = await sql`SELECT id, siren_tete FROM marteau_dossier WHERE reference = ${ref}`;
   if (!d) return res.status(404).json({ erreur: `dossier ${ref} inconnu` });
   const parcelles = await sql`
-    SELECT code_parcelle AS ref, commune_insee AS insee, commune_nom AS commune,
-           siren_proprietaire AS siren, droit
-      FROM marteau_parcelle
-     WHERE dossier_id = ${d.id} AND en_perimetre
-     ORDER BY commune_insee, code_parcelle
+    SELECT p.code_parcelle AS ref, p.commune_insee AS insee, p.commune_nom AS commune,
+           p.siren_proprietaire AS siren, p.droit, g.numero AS groupe
+      FROM marteau_parcelle p
+      LEFT JOIN marteau_groupe g ON g.id = p.groupe_id AND g.numero > 0
+     WHERE p.dossier_id = ${d.id} AND p.en_perimetre
+     ORDER BY p.commune_insee, p.code_parcelle
   `;
   const insees = [...new Set(parcelles.map((p) => p.insee))];
   let xylo = null;
@@ -333,6 +335,184 @@ async function donneesCartes(res, ref) {
     finally { clearTimeout(minuterie); }
   }
   return res.status(200).json({ dossier: ref, siren_audite: d.siren_tete, parcelles, xylo });
+}
+
+// =====================================================================
+// groupes — unités foncières du dossier (08/12/2026, arbitrages vocaux de JFD)
+// =====================================================================
+//
+//   • À CHAQUE OUVERTURE du dossier, MARTEAU compare le périmètre de chaque
+//     groupe avec FUSION. Quand un dossier FUSION existe pour une société du
+//     périmètre, SES GROUPES L'EMPORTENT TOUJOURS : une discordance se règle
+//     tout de suite, par ALIGNEMENT D'OFFICE sur FUSION, sans voyant ni
+//     validation. Avant d'aligner, MARTEAU lit FUSION plus en détail (groupe
+//     fait à la main ou non, numérotation définitive, derniers mouvements du
+//     journal de FUSION) et le porte à son propre journal.
+//   • Les parcelles que FUSION ne couvre pas sont regroupées DANS LE NAVIGATEUR
+//     par la bibliothèque commune FidalGroupes (mêmes règles que FUSION), puis
+//     envoyées ici.
+//   • Chaque changement (création, parcelle déplacée, groupe vidé) est inscrit
+//     au journal du dossier avec la date et le détail. Aucun changement : rien
+//     au journal (sinon chaque ouverture l'encombrerait).
+//   • Un groupe vidé n'est JAMAIS supprimé : des pièces peuvent y être déposées
+//     (marteau_document.groupe_id, suppression en cascade).
+//
+//   POST { action:'groupes', dossier, etape:'lire' }
+//     → { parcelles:[{ref, insee, commune, siren, groupe}], fusion:{ affectation:{ref:numero}, dossiers:[…] } }
+//   POST { action:'groupes', dossier, etape:'enregistrer', groupes:[{numero, refs[]}], version, qui }
+//     → { ok, changements, groupes }
+const norme = (c) => String(c ?? '').replace(/\s+/g, '').toUpperCase();
+const quatre = (n) => String(n).padStart(4, '0');
+
+async function lireFusion(sql, parcelles, sirenTete) {
+  const sirens = [...new Set(parcelles.map((p) => p.siren).filter(Boolean))]
+    .sort((a, b) => (a === sirenTete ? -1 : b === sirenTete ? 1 : a.localeCompare(b)));
+  const affectation = {}, dossiers = [];
+  let decalage = 0;
+  for (const s of sirens) {
+    const [f] = await sql`SELECT id, denomination, etat->>'numerotation_definitive' AS definitive, modifie_le
+                            FROM fusion_dossier WHERE siren = ${s}`;
+    if (!f) continue;
+    const codes = parcelles.filter((p) => p.siren === s).map((p) => norme(p.ref));
+    const rangs = await sql`SELECT idu, groupe FROM fusion_parcelle
+                             WHERE dossier_id = ${f.id} AND groupe IS NOT NULL AND idu = ANY(${codes}::text[])`;
+    if (!rangs.length) continue;
+    // un second dossier FUSION (autre société du périmètre) est numéroté à la suite :
+    // le numéro de groupe est unique sur tout le dossier d'audit
+    let max = 0;
+    for (const x of rangs) { affectation[x.idu] = x.groupe + decalage; max = Math.max(max, x.groupe); }
+    dossiers.push({ fusion_id: f.id, siren: s, denomination: f.denomination, definitive: f.definitive || null,
+                    modifie_le: f.modifie_le, decalage, groupes: new Set(rangs.map((x) => x.groupe)).size, parcelles: rangs.length });
+    decalage += max;
+  }
+  return { affectation, dossiers };
+}
+
+async function groupesDossier(res, corps) {
+  const ref = String(corps.dossier ?? '').trim();
+  if (!ref) return res.status(400).json({ erreur: 'dossier requis' });
+  const sql = db();
+  const [d] = await sql`SELECT id, siren_tete, clos_le FROM marteau_dossier WHERE reference = ${ref}`;
+  if (!d) return res.status(404).json({ erreur: `dossier ${ref} inconnu` });
+  const parcelles = await sql`
+    SELECT p.id, p.code_parcelle AS ref, p.commune_insee AS insee, p.commune_nom AS commune,
+           p.siren_proprietaire AS siren, g.numero AS groupe
+      FROM marteau_parcelle p LEFT JOIN marteau_groupe g ON g.id = p.groupe_id AND g.numero > 0
+     WHERE p.dossier_id = ${d.id} AND p.en_perimetre
+     ORDER BY p.commune_insee, p.code_parcelle`;
+
+  let fusion = { affectation: {}, dossiers: [] };
+  try { fusion = await lireFusion(sql, parcelles, d.siren_tete); }
+  catch (e) { fusion.cause = 'tables FUSION illisibles : ' + e.message; }
+
+  if ((corps.etape ?? 'lire') === 'lire') {
+    return res.status(200).json({
+      dossier: ref,
+      parcelles: parcelles.map(({ id, ...p }) => p),
+      fusion,
+    });
+  }
+  if (corps.etape !== 'enregistrer') return res.status(400).json({ erreur: 'etape attendue : lire | enregistrer' });
+  if (d.clos_le) return res.status(409).json({ erreur: 'dossier clos : les groupes sont figés' });
+
+  // Découpage proposé par le navigateur ; FUSION l'emporte, revérifié ICI.
+  const parRef = new Map(parcelles.map((p) => [norme(p.ref), p]));
+  const nouveau = new Map(), source = new Map();   // ref normalisée → numéro ; numéro → source
+  for (const g of Array.isArray(corps.groupes) ? corps.groupes : []) {
+    const n = Number(g.numero);
+    if (!Number.isInteger(n) || n < 1 || n > 9999) continue;
+    for (const r of g.refs || []) { const k = norme(r); if (parRef.has(k)) nouveau.set(k, n); }
+  }
+  for (const [k, n] of Object.entries(fusion.affectation)) if (parRef.has(k)) { nouveau.set(k, n); source.set(n, 'FUSION'); }
+  for (const n of new Set(nouveau.values())) if (!source.has(n)) source.set(n, 'MARTEAU');
+  // une parcelle oubliée par le navigateur garde son groupe actuel, sinon un groupe à elle seule
+  let suivant = Math.max(0, ...nouveau.values(), ...parcelles.map((p) => p.groupe || 0)) + 1;
+  for (const [k, p] of parRef) if (!nouveau.has(k)) { const n = p.groupe || suivant++; nouveau.set(k, n); if (!source.has(n)) source.set(n, 'MARTEAU'); }
+
+  // Comparaison avec l'existant
+  const deplacees = [], discordancesFusion = [];
+  for (const [k, p] of parRef) {
+    const avant = p.groupe ?? null, apres = nouveau.get(k);
+    if (avant === apres) continue;
+    deplacees.push({ parcelle: p.ref, avant, apres });
+    if (avant != null && fusion.affectation[k] != null) discordancesFusion.push({ parcelle: p.ref, marteau: avant, fusion: apres });
+  }
+  const avantNums = new Set(parcelles.map((p) => p.groupe).filter((n) => n != null));
+  const apresNums = new Set(nouveau.values());
+  const crees = [...apresNums].filter((n) => !avantNums.has(n)).sort((a, b) => a - b);
+  const vides = [...avantNums].filter((n) => !apresNums.has(n)).sort((a, b) => a - b);
+  const premiere = avantNums.size === 0;
+  // 08/12/2026 (relevé en codant VITIS) : un groupe qui change d'origine sans qu'aucune parcelle ne bouge (sorti de FUSION,
+  // ou repris par FUSION) est un changement à consigner, sinon il garderait à tort l'étiquette FUSION ou MARTEAU
+  const anciens = await sql`SELECT numero, motif_proposition FROM marteau_groupe WHERE dossier_id = ${d.id} AND numero > 0`;
+  const sourceAvant = new Map(anciens.map((g) => [Number(g.numero), g.motif_proposition]));
+  const origines = [...apresNums].filter((n) => sourceAvant.has(n) && sourceAvant.get(n) && sourceAvant.get(n) !== source.get(n))
+    .map((n) => ({ groupe: n, avant: sourceAvant.get(n), apres: source.get(n) }));
+
+  if (!deplacees.length && !origines.length) {
+    return res.status(200).json({ ok: true, changements: 0, groupes: apresNums.size, fusion: fusion.dossiers });
+  }
+
+  // Lecture approfondie de FUSION sur les discordances, avant d'aligner
+  let lectureFusion = null;
+  if (discordancesFusion.length) {
+    lectureFusion = [];
+    for (const f of fusion.dossiers) {
+      const nums = [...new Set(discordancesFusion.map((x) => x.fusion - f.decalage).filter((n) => n > 0))];
+      try {
+        const grs = await sql`SELECT numero, manuel FROM fusion_groupe WHERE dossier_id = ${f.fusion_id} AND numero = ANY(${nums}::int[])`;
+        const mouvements = await sql`SELECT quoi, quand, detail FROM fusion_journal WHERE dossier_id = ${f.fusion_id}
+                                      ORDER BY quand DESC LIMIT 5`;
+        lectureFusion.push({ siren: f.siren, denomination: f.denomination, numerotation_definitive: f.definitive,
+          modifie_le: f.modifie_le, groupes_faits_a_la_main: grs.filter((g) => g.manuel).map((g) => g.numero + f.decalage),
+          derniers_mouvements: mouvements.map((m) => ({ quoi: m.quoi, quand: m.quand })) });
+      } catch (e) { lectureFusion.push({ siren: f.siren, cause: 'journal FUSION illisible : ' + e.message }); }
+    }
+  }
+
+  // Écriture : groupes (créés ou renommés, jamais supprimés), puis rattachement des parcelles
+  const communes = new Map();
+  for (const [k, n] of nouveau) { const c = parRef.get(k).commune || parRef.get(k).insee; if (!communes.has(n)) communes.set(n, new Set()); communes.get(n).add(c); }
+  const lignesG = [...apresNums].sort((a, b) => a - b).map((n) => ({
+    numero: n, source: source.get(n),
+    nom: 'Groupe ' + quatre(n) + ' — ' + [...communes.get(n)].sort().join(', '),
+  }));
+  const lignesP = [...nouveau].map(([k, n]) => ({ id: Number(parRef.get(k).id), numero: n }));
+  await sql.transaction([
+    sql`INSERT INTO marteau_groupe (dossier_id, nom, numero, propose, valide, motif_proposition)
+        SELECT ${d.id}, x.nom, x.numero, true, x.source = 'FUSION', x.source
+          FROM jsonb_to_recordset(${JSON.stringify(lignesG)}::jsonb) AS x(numero int, nom text, source text)
+         WHERE NOT EXISTS (SELECT 1 FROM marteau_groupe g WHERE g.dossier_id = ${d.id} AND g.numero = x.numero)`,
+    sql`UPDATE marteau_groupe g SET nom = x.nom, motif_proposition = x.source, valide = (x.source = 'FUSION')
+          FROM jsonb_to_recordset(${JSON.stringify(lignesG)}::jsonb) AS x(numero int, nom text, source text)
+         WHERE g.dossier_id = ${d.id} AND g.numero = x.numero`,
+    sql`UPDATE marteau_parcelle p SET groupe_id = g.id
+          FROM jsonb_to_recordset(${JSON.stringify(lignesP)}::jsonb) AS x(id bigint, numero int),
+               marteau_groupe g
+         WHERE p.id = x.id AND p.dossier_id = ${d.id} AND g.dossier_id = ${d.id} AND g.numero = x.numero`,
+  ]);
+
+  const qui = String(corps.qui ?? '').trim() || 'MARTEAU';
+  const detail = {
+    groupes: apresNums.size,
+    depuis_fusion: [...source.values()].filter((s) => s === 'FUSION').length,
+    calcules: [...source.values()].filter((s) => s === 'MARTEAU').length,
+    bibliotheque: String(corps.version ?? '') || null,
+    crees, vides,
+    parcelles_deplacees: deplacees.length,
+    origines_changees: origines,
+    deplacements: deplacees.slice(0, 200),
+  };
+  if (premiere) {
+    await journaliser(d.id, qui, 'groupes constitués', detail);
+  } else if (discordancesFusion.length) {
+    await journaliser(d.id, qui, 'groupes alignés d’office sur FUSION (discordance levée)',
+      { ...detail, discordances: discordancesFusion.slice(0, 200), lecture_fusion: lectureFusion });
+  } else {
+    await journaliser(d.id, qui, 'groupes mis à jour', detail);
+  }
+  return res.status(200).json({ ok: true, changements: deplacees.length, premiere, discordances: discordancesFusion.length,
+    crees, vides, groupes: apresNums.size, fusion: fusion.dossiers });
 }
 
 // =====================================================================
@@ -379,9 +559,10 @@ export default async function handler(req, res) {
       case 'saisir':   return await pieces(res, corps, action);
       case 'histo':    return await histo(res, corps);
       case 'risques':  return await risques(res, corps);
+      case 'groupes':  return await groupesDossier(res, corps);
       default:
         return res.status(400).json({
-          erreur: 'action attendue : ouvrir | modifier | lister | lire | lever | preparer | marquer | saisir | histo | risques',
+          erreur: 'action attendue : ouvrir | modifier | lister | lire | lever | preparer | marquer | saisir | histo | risques | groupes',
         });
     }
   } catch (e) {
@@ -693,10 +874,25 @@ async function lire(res, ref) {
   // et ses voyants rendus par la bibliothèque. Une famille sans voyant
   // n'est pas omise : elle est dite « non analysée ».
   const familles = await sql`SELECT numero, code, libelle, note_fixe FROM marteau_famille ORDER BY numero`;
+  // 08/12/2026 — le groupe de la parcelle visée par le voyant, pour le compteur par groupe
   const voyants = await sql`
-    SELECT v.couleur, v.phrase_code, v.precisions, v.maj_le, r.famille, r.code AS voyant, r.libelle
+    SELECT v.couleur, v.phrase_code, v.precisions, v.maj_le, r.famille, r.code AS voyant, r.libelle,
+           g.numero AS groupe
       FROM marteau_voyant v JOIN marteau_voyant_ref r ON r.id = v.voyant_ref_id
+      LEFT JOIN marteau_parcelle p ON p.id = v.parcelle_id
+      LEFT JOIN marteau_groupe   g ON g.id = p.groupe_id AND g.numero > 0
      WHERE v.dossier_id = ${d.id} ORDER BY r.famille, r.rang, v.id
+  `;
+  // 08/12/2026 — groupes du dossier (repris de FUSION ou calculés par la bibliothèque commune)
+  const groupes = await sql`
+    SELECT g.numero, g.nom, g.motif_proposition AS source,
+           count(p.id) FILTER (WHERE p.en_perimetre)::int AS parcelles,
+           coalesce(array_agg(p.code_parcelle ORDER BY p.code_parcelle) FILTER (WHERE p.en_perimetre), '{}') AS refs
+      FROM marteau_groupe g LEFT JOIN marteau_parcelle p ON p.groupe_id = g.id
+     WHERE g.dossier_id = ${d.id} AND g.numero > 0
+     GROUP BY g.id
+    HAVING count(p.id) FILTER (WHERE p.en_perimetre) > 0
+     ORDER BY g.numero
   `;
   const dix = familles.map((f) => {
     const vs = voyants.filter((v) => v.famille === f.numero).map((v) => ({
@@ -707,6 +903,7 @@ async function lire(res, ref) {
       texte: rendre(v.phrase_code, v.precisions).texte,
       // 08/12/2026 — les valeurs substituées, pour rendre la même phrase en anglais (rapport client en anglais)
       precisions: v.precisions && typeof v.precisions === 'object' ? v.precisions : {},
+      groupe: v.groupe ?? null,
     }));
     // La couleur de la famille est la plus grave de ses voyants. C'est
     // elle qui peint le bandeau de la famille (arbitrage du 10/09).
@@ -757,6 +954,7 @@ async function lire(res, ref) {
     },
     parcelles: { ...parc, autres: parc.total - parc.auditee },
     societes,
+    groupes,
     familles: dix,
     reserves,
     registre,
