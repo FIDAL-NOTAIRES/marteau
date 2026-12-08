@@ -702,6 +702,255 @@
   /* 08/12/2026 — logo réuni FIDAL Notaires / Notaires de France (le même que VITIS et la trame courrier) */
   const octets = (b64) => { const s = atob(b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
 
+  /* ==========================================================================
+     CARTES PAR FAMILLE — 08/12/2026 (arbitrages de JFD, 07 h 15 et 07 h 35)
+     --------------------------------------------------------------------------
+     Une carte par famille, tirée des outils du parc (mémo v4 § 7.5) ; MARTEAU
+     n'appelle jamais PAINT. Fabriquées dans le navigateur : fond IGN, couche de
+     la famille, contours des parcelles lus dans REDPAR. Les images publiques
+     passent par le relais de /api/dossier (liste fermée d'hôtes), sans quoi le
+     canevas ne pourrait pas être exporté.
+       F2 plan cadastral, parcelles en carmin numérotées ; F3 parcelles par
+       société ; F4 copropriété (donnée absente de MARTEAU à ce jour : dit) ;
+       F5 nature du droit ; F6 zonage du PLU (Géoportail de l'urbanisme) ;
+       F7 une carte des communes visées par un arrêté termites ou mérule (XYLO) ;
+       F8 zonages réglementaires des plans de prévention (Géorisques).
+     Cadrage : par COMMUNE ; trop de parcelles ou trop étendue → par SECTION ;
+     section encore trop étendue → par SECTEUR (découpage géographique : MARTEAU
+     n'a pas encore de groupes). Plafond de 10 cadrages par famille, les plus
+     chargés ; les autres sont nommés, « à consulter sur la carte interactive ».
+     Les noms de couches Géorisques et IGN sont ceux vérifiés par RISQUES
+     (GetCapabilities, api/carte.mjs).
+     ========================================================================== */
+  const CARTE = { L: 1400, H: 1000, SEUIL_N: 40, SEUIL_M: 1600, PLAFOND: 10 };
+  const WMS_IGN = 'https://data.geopf.fr/wms-r';
+  const WMS_RISQUES = 'https://mapsref.brgm.fr/wxs/georisques/risques';
+  const COUCHES_PPR = 'PPRN_ZONE_INOND,PPRN_ZONE_SUBMAR,PPRN_ZONE_MVT,PPRN_ZONE_FEU,PPRM_ZONE_MINIER,PPRT_ZONE_RISQIND';
+  const TEINTES_SOC = ['#33838B', '#6A4C93', '#1982C4', '#8AC926', '#FF924C', '#4A5562', '#C77DFF', '#2EC4B6'];
+  const ZONES_PLU = { U: '#E8747C', AU: '#F4A259', A: '#F7E08B', N: '#7FB77E' };
+
+  const REDPAR_CARTES = 'https://redpar-backend.vercel.app';
+  const relaye = (u) => '/api/dossier?relais=' + encodeURIComponent(u);
+  async function image(u) {
+    const r = await fetch(relaye(u));
+    const type = r.headers.get('content-type') || '';
+    if (!r.ok || !type.startsWith('image/')) throw new Error('image refusée (' + r.status + ', ' + type + ')');
+    return await createImageBitmap(await r.blob());
+  }
+  async function jsonRelaye(u) {
+    const r = await fetch(relaye(u));
+    if (!r.ok) throw new Error('source muette (' + r.status + ')');
+    return r.json();
+  }
+  const wms = (service, couche, b, transparent) => service + '?' + new URLSearchParams({
+    SERVICE: 'WMS', VERSION: '1.3.0', REQUEST: 'GetMap', LAYERS: couche, STYLES: '', CRS: 'EPSG:4326',
+    BBOX: b.latMin + ',' + b.lonMin + ',' + b.latMax + ',' + b.lonMax,
+    WIDTH: String(CARTE.L), HEIGHT: String(CARTE.H), FORMAT: transparent ? 'image/png' : 'image/jpeg', TRANSPARENT: transparent ? 'TRUE' : 'FALSE',
+  }).toString();
+
+  // emprise d'un ensemble de géométries, élargie au rapport de l'image (mètres approchés, petite échelle)
+  function points(g) {
+    const out = [];
+    const marche = (c) => (typeof c[0] === 'number' ? out.push(c) : c.forEach(marche));
+    if (g && g.coordinates) marche(g.coordinates);
+    return out;
+  }
+  function etendue(geos) {
+    let a = 180, b = 90, c = -180, e = -90;
+    geos.forEach((g) => points(g).forEach(([x, y]) => { a = Math.min(a, x); b = Math.min(b, y); c = Math.max(c, x); e = Math.max(e, y); }));
+    const lat = (b + e) / 2, kx = 111320 * Math.cos(lat * Math.PI / 180), ky = 111320;
+    return { lonMin: a, latMin: b, lonMax: c, latMax: e, lM: (c - a) * kx, hM: (e - b) * ky, kx, ky };
+  }
+  function cadrer(geos) {
+    const t = etendue(geos);
+    const marge = Math.max(60, Math.max(t.lM, t.hM) * 0.12);
+    let l = t.lM + 2 * marge, h = t.hM + 2 * marge;
+    const r = CARTE.L / CARTE.H;
+    if (l / h > r) h = l / r; else l = h * r;
+    const cx = (t.lonMin + t.lonMax) / 2, cy = (t.latMin + t.latMax) / 2;
+    return { lonMin: cx - l / 2 / t.kx, lonMax: cx + l / 2 / t.kx, latMin: cy - h / 2 / t.ky, latMax: cy + h / 2 / t.ky, largeurM: l };
+  }
+  const trop = (geos, n) => { const t = etendue(geos); return n > CARTE.SEUIL_N || Math.max(t.lM, t.hM) > CARTE.SEUIL_M; };
+
+  // découpage en cadrages : commune → sections → secteurs
+  function decouper(parcelles, geo) {
+    const parCommune = new Map();
+    parcelles.forEach((p) => { if (!geo[p.ref]) return; const k = p.insee; if (!parCommune.has(k)) parCommune.set(k, []); parCommune.get(k).push(p); });
+    const cadrages = [];
+    parCommune.forEach((liste) => {
+      const nomC = liste[0].commune || liste[0].insee, g = liste.map((p) => geo[p.ref]);
+      if (!trop(g, liste.length)) { cadrages.push({ nom: nomC, parcelles: liste }); return; }
+      const parSection = new Map();
+      liste.forEach((p) => { const s = String(p.ref).slice(8, 10).replace(/^0/, ''); if (!parSection.has(s)) parSection.set(s, []); parSection.get(s).push(p); });
+      parSection.forEach((ls, s) => {
+        const gs = ls.map((p) => geo[p.ref]);
+        if (!trop(gs, ls.length)) { cadrages.push({ nom: nomC + ', section ' + s, parcelles: ls }); return; }
+        // secteurs : grille de SEUIL_M mètres sur l'emprise de la section
+        const t = etendue(gs), cases = new Map();
+        ls.forEach((p) => {
+          const pt = points(geo[p.ref])[0] || [t.lonMin, t.latMin];
+          const k = Math.floor((pt[0] - t.lonMin) * t.kx / CARTE.SEUIL_M) + '-' + Math.floor((pt[1] - t.latMin) * t.ky / CARTE.SEUIL_M);
+          if (!cases.has(k)) cases.set(k, []); cases.get(k).push(p);
+        });
+        let i = 0; cases.forEach((lc) => cadrages.push({ nom: nomC + LL(', section ', ', section ') + s + LL(', secteur ', ', sector ') + (++i), parcelles: lc }));
+      });
+    });
+    return cadrages;
+  }
+
+  function dessinerParcelles(cx, b, geos, style) {
+    const X = (lon) => (lon - b.lonMin) / (b.lonMax - b.lonMin) * CARTE.L;
+    const Y = (lat) => (b.latMax - lat) / (b.latMax - b.latMin) * CARTE.H;
+    geos.forEach(({ g, trait, fond, etiquette }) => {
+      if (!g) return;
+      const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+      cx.beginPath();
+      polys.forEach((poly) => poly.forEach((anneau) => anneau.forEach(([x, y], i) => (i ? cx.lineTo(X(x), Y(y)) : cx.moveTo(X(x), Y(y))))));
+      cx.closePath();
+      if (fond) { cx.fillStyle = fond; cx.globalAlpha = style && style.opacite != null ? style.opacite : 0.45; cx.fill('evenodd'); cx.globalAlpha = 1; }
+      cx.strokeStyle = trait || '#A01040'; cx.lineWidth = style && style.epaisseur || 2.6; cx.stroke();
+      if (etiquette) {
+        const pts = points(g), mx = pts.reduce((s, p) => s + p[0], 0) / pts.length, my = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+        cx.font = 'bold 15px Segoe UI, Arial, sans-serif'; cx.textAlign = 'center'; cx.textBaseline = 'middle';
+        cx.lineWidth = 4; cx.strokeStyle = 'rgba(255,255,255,.9)'; cx.strokeText(etiquette, X(mx), Y(my));
+        cx.fillStyle = '#0F2238'; cx.fillText(etiquette, X(mx), Y(my));
+      }
+    });
+  }
+  function cartouche(cx, b, lignes) {
+    // échelle graphique et légende
+    const m = Math.pow(10, Math.floor(Math.log10(b.largeurM / 5))), pas = [1, 2, 5].map((k) => k * m).filter((v) => v <= b.largeurM / 4).pop() || m;
+    const px = pas / b.largeurM * CARTE.L;
+    cx.fillStyle = 'rgba(255,255,255,.88)'; cx.fillRect(16, CARTE.H - 30 - 26 * lignes.length - 46, Math.max(px + 40, 380), 30 + 26 * lignes.length + 46);
+    cx.fillStyle = '#0F2238'; cx.fillRect(30, CARTE.H - 46, px, 6);
+    cx.font = '15px Segoe UI, Arial, sans-serif'; cx.textAlign = 'left'; cx.textBaseline = 'alphabetic';
+    cx.fillText(pas >= 1000 ? pas / 1000 + ' km' : pas + ' m', 30 + px + 8, CARTE.H - 38);
+    lignes.forEach(([coul, txt], i) => {
+      const y = CARTE.H - 70 - 26 * (lignes.length - 1 - i);
+      cx.fillStyle = coul; cx.globalAlpha = 0.75; cx.fillRect(30, y - 14, 22, 16); cx.globalAlpha = 1;
+      cx.fillStyle = '#0F2238'; cx.fillText(txt, 60, y);
+    });
+    cx.font = '12px Segoe UI, Arial, sans-serif'; cx.fillStyle = '#4A5562'; cx.textAlign = 'right';
+    cx.fillText('Fond © IGN — parcelles : cadastre Etalab via REDPAR — MARTEAU', CARTE.L - 14, CARTE.H - 12);
+  }
+  async function exporter(cv) {
+    const blob = await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.86));
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+
+  async function preparerCartes(d, suivi, lang) {
+    const LL = (fr, en) => (lang === 'en' ? en : fr);
+    const say = (t) => { try { if (suivi) suivi(t); } catch (e) { /* écran seulement */ } };
+    const ref = (d.dossier || {}).reference, out = { parFamille: {}, horsCadre: {}, absentes: {}, erreurs: [] };
+    if (!ref || typeof document === 'undefined' || typeof createImageBitmap === 'undefined') return out;
+    say('Cartes : lecture des parcelles…');
+    const r = await fetch('/api/dossier?cartes=1&dossier=' + encodeURIComponent(ref));
+    if (!r.ok) { out.erreurs.push('données des cartes indisponibles'); return out; }
+    const D = await r.json(), parcelles = D.parcelles || [], audite = D.siren_audite;
+    out.absentes[4] = LL('La copropriété des parcelles n’est pas encore relevée par MARTEAU : pas de carte pour cette famille à ce stade.', 'Co-ownership of the plots is not yet recorded by MARTEAU: no map for this family at this stage.');
+    if (!parcelles.length) return out;
+    // contours REDPAR, par commune, par paquets de 250
+    const geo = {}, parInsee = new Map();
+    parcelles.forEach((p) => { if (!parInsee.has(p.insee)) parInsee.set(p.insee, []); parInsee.get(p.insee).push(p.ref); });
+    let ic = 0;
+    for (const [insee, refs] of parInsee) {
+      say('Cartes : contours, commune ' + (++ic) + ' sur ' + parInsee.size + '…');
+      for (let i = 0; i < refs.length; i += 250) {
+        try {
+          const rr = await fetch(REDPAR_CARTES + '/api/geo?insee=' + insee + '&contours=1&ids=' + encodeURIComponent(refs.slice(i, i + 250).join(',')));
+          if (rr.ok) { const j = await rr.json(); Object.keys(j.geo || {}).forEach((k) => { if (j.geo[k].contour) geo[k] = j.geo[k].contour; }); }
+        } catch (e) { out.erreurs.push('contours de ' + insee + ' indisponibles'); }
+      }
+    }
+    const cadrages = decouper(parcelles, geo).map((c) => Object.assign(c, { cadre: cadrer(c.parcelles.map((p) => geo[p.ref])) }));
+    const socs = [...new Set(parcelles.map((p) => p.siren).filter((s) => s && s !== audite))];
+    const teinteSoc = (s) => (s === audite ? '#A01040' : TEINTES_SOC[socs.indexOf(s) % TEINTES_SOC.length]);
+    const nomSoc = (s) => ((d.societes || []).find((x) => x.siren === s) || {}).denomination || s || 'inconnu';
+    const nonP = (p) => p.droit && String(p.droit).trim().charAt(0) !== 'P';
+    const FAM = {
+      2: { titre: LL('Plan cadastral', 'Cadastral map'), retenir: () => true },
+      3: { titre: LL('Parcelles par société', 'Plots by company'), retenir: (c) => c.parcelles.some((p) => p.siren && p.siren !== audite) },
+      5: { titre: LL('Nature du droit détenu', 'Nature of the right held'), retenir: (c) => c.parcelles.some(nonP) },
+      6: { titre: LL('Zonage du plan local d’urbanisme', 'Local plan (PLU) zoning'), retenir: () => true },
+      8: { titre: LL('Zonages réglementaires des plans de prévention des risques', 'Regulatory zones of risk prevention plans'), retenir: () => true },
+    };
+    let n = 0; const total = Object.values(FAM).reduce((s, f) => s + Math.min(CARTE.PLAFOND, cadrages.filter(f.retenir).length), 0);
+    for (const [fam, f] of Object.entries(FAM)) {
+      const tous = cadrages.filter(f.retenir).sort((a, b) => b.parcelles.length - a.parcelles.length);
+      const pris = tous.slice(0, CARTE.PLAFOND);
+      if (tous.length > pris.length) out.horsCadre[fam] = tous.slice(CARTE.PLAFOND).map((c) => c.nom);
+      out.parFamille[fam] = [];
+      for (const c of pris) {
+        say('Cartes : ' + (++n) + ' sur ' + total + ' (' + f.titre.toLowerCase() + ')…');
+        try {
+          const cv = document.createElement('canvas'); cv.width = CARTE.L; cv.height = CARTE.H;
+          const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, CARTE.L, CARTE.H);
+          const b = c.cadre; let legende = [];
+          const fond = await image(wms(WMS_IGN, 'GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2', b, false)).catch(() => null);
+          if (fond) { cx.globalAlpha = fam === '6' || fam === '8' ? 0.55 : 0.8; cx.drawImage(fond, 0, 0, CARTE.L, CARTE.H); cx.globalAlpha = 1; }
+          if (fam === '2') {
+            const cad = await image(wms(WMS_IGN, 'CADASTRALPARCELS.PARCELLAIRE_EXPRESS', b, true)).catch(() => null);
+            if (cad) cx.drawImage(cad, 0, 0, CARTE.L, CARTE.H);
+            dessinerParcelles(cx, b, c.parcelles.map((p) => ({ g: geo[p.ref], trait: '#A01040', fond: '#A01040', etiquette: c.parcelles.length <= CARTE.SEUIL_N ? String(p.ref).slice(8, 10).replace(/^0/, '') + ' ' + String(+String(p.ref).slice(10)) : null })), { opacite: 0.3 });
+            legende = [['#A01040', LL('Parcelles du périmètre audité (', 'Plots in the audited scope (') + c.parcelles.length + ')']];
+          } else if (fam === '3') {
+            dessinerParcelles(cx, b, c.parcelles.map((p) => ({ g: geo[p.ref], trait: teinteSoc(p.siren), fond: teinteSoc(p.siren) })), { opacite: 0.5 });
+            legende = [...new Set(c.parcelles.map((p) => p.siren))].map((s) => [teinteSoc(s), (s === audite ? LL('Société auditée — ', 'Audited company — ') : '') + nomSoc(s)]);
+          } else if (fam === '5') {
+            dessinerParcelles(cx, b, c.parcelles.map((p) => ({ g: geo[p.ref], trait: '#0F2238', fond: nonP(p) ? '#FF982D' : '#33838B' })), { opacite: 0.55, epaisseur: 1.6 });
+            const codes = [...new Set(c.parcelles.filter(nonP).map((p) => String(p.droit).trim()))].join(', ');
+            legende = [['#33838B', LL('Pleine propriété', 'Full ownership')], ['#FF982D', LL('Autre droit', 'Other right') + (codes ? ' — ' + codes.slice(0, 60) : '')]];
+          } else if (fam === '6') {
+            const geom = { type: 'Polygon', coordinates: [[[b.lonMin, b.latMin], [b.lonMax, b.latMin], [b.lonMax, b.latMax], [b.lonMin, b.latMax], [b.lonMin, b.latMin]]] };
+            let zones = [];
+            try { zones = ((await jsonRelaye('https://apicarto.ign.fr/api/gpu/zone-urba?' + new URLSearchParams({ geom: JSON.stringify(geom), _limit: '500' }))).features) || []; }
+            catch (e) { out.erreurs.push('zonage du PLU indisponible pour ' + c.nom); }
+            const vus = new Map();
+            zones.forEach((z) => { const pr = z.properties || {}, ty = String(pr.typezone || '').toUpperCase().replace(/[^A-Z]/g, ''), coul = ZONES_PLU[ty.startsWith('AU') ? 'AU' : ty.charAt(0)] || '#BFC6CE';
+              vus.set(ty.startsWith('AU') ? 'AU' : ty.charAt(0) || '?', coul);
+              dessinerParcelles(cx, b, [{ g: z.geometry, trait: '#6B7480', fond: coul, etiquette: pr.libelle || null }], { opacite: 0.42, epaisseur: 1 }); });
+            dessinerParcelles(cx, b, c.parcelles.map((p) => ({ g: geo[p.ref], trait: '#A01040' })), { epaisseur: 3 });
+            const LIB = { U: LL('Zones urbaines (U)', 'Urban zones (U)'), AU: LL('Zones à urbaniser (AU)', 'Future development zones (AU)'), A: LL('Zones agricoles (A)', 'Agricultural zones (A)'), N: LL('Zones naturelles (N)', 'Natural zones (N)') };
+            legende = [...vus].map(([k, coul]) => [coul, LIB[k] || LL('Autre zone', 'Other zone')]).concat([['#A01040', LL('Parcelles du périmètre', 'Plots in scope')]]);
+            if (!zones.length) legende.unshift(['#BFC6CE', LL('Aucun zonage publié au Géoportail de l’urbanisme sur ce cadrage', 'No zoning published on the Géoportail de l’urbanisme for this frame')]);
+          } else if (fam === '8') {
+            const ppr = await image(wms(WMS_RISQUES, COUCHES_PPR, b, true)).catch(() => null);
+            if (ppr) cx.drawImage(ppr, 0, 0, CARTE.L, CARTE.H); else out.erreurs.push('zonages Géorisques indisponibles pour ' + c.nom);
+            dessinerParcelles(cx, b, c.parcelles.map((p) => ({ g: geo[p.ref], trait: '#0F2238' })), { epaisseur: 3 });
+            legende = [['#0F2238', LL('Parcelles du périmètre', 'Plots in scope')], ['#E8747C', LL('Zonages réglementaires PPR (inondation, submersion, mouvement de terrain, feu, minier, technologique) selon Géorisques', 'PPR regulatory zones (flood, coastal flooding, ground movement, wildfire, mining, industrial) per Géorisques')]];
+            if (!ppr) legende.push(['#BFC6CE', LL('Couche Géorisques non obtenue : carte non concluante', 'Géorisques layer not obtained: map not conclusive')]);
+          }
+          cartouche(cx, b, legende);
+          out.parFamille[fam].push({ titre: f.titre + ' — ' + c.nom, data: await exporter(cv), l: CARTE.L, h: CARTE.H });
+        } catch (e) { out.erreurs.push(f.titre + ' — ' + c.nom + ' : ' + e.message); }
+      }
+    }
+    // F7 : une carte des communes (XYLO)
+    try {
+      const insees = [...parInsee.keys()], contours = [];
+      say('Cartes : arrêtés termites et mérule…');
+      for (const k of insees) {
+        try { const j = await jsonRelaye('https://geo.api.gouv.fr/communes/' + k + '?fields=nom,contour&format=json&geometry=contour'); if (j && j.contour) contours.push({ k, nom: j.nom, g: j.contour }); } catch (e) { /* commune sans contour */ }
+      }
+      if (contours.length) {
+        const b = cadrer(contours.map((c) => c.g)), cv = document.createElement('canvas'); cv.width = CARTE.L; cv.height = CARTE.H;
+        const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, CARTE.L, CARTE.H);
+        const fond = await image(wms(WMS_IGN, 'GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2', b, false)).catch(() => null);
+        if (fond) { cx.globalAlpha = 0.6; cx.drawImage(fond, 0, 0, CARTE.L, CARTE.H); cx.globalAlpha = 1; }
+        const X = D.xylo;
+        const etat = (k) => { if (!X) return 'gris'; const s = X[k] || {}; let v = 'canard';
+          for (const cle of ['termite', 'merule']) { const x = s[cle]; if (!x) continue; if (['zonage', 'partiel', 'verifier'].includes(x.statut)) v = v === 'orange' ? v : 'jaune'; else if (x.classe) v = 'orange'; }
+          return v; };
+        const C = { canard: '#33838B', jaune: '#FFE764', orange: '#FF982D', gris: '#BFC6CE' };
+        dessinerParcelles(cx, b, contours.map((c) => ({ g: c.g, trait: '#0F2238', fond: C[etat(c.k)], etiquette: contours.length <= 25 ? c.nom : null })), { opacite: 0.5, epaisseur: 1.4 });
+        cartouche(cx, b, X ? [['#FF982D', LL('Commune visée par un arrêté (termites ou mérule)', 'Municipality covered by an order (termites or dry rot)')], ['#FFE764', LL('Zonage partiel ou à vérifier', 'Partial zoning or to be checked')], ['#33838B', LL('Aucun arrêté', 'No order')]] : [['#BFC6CE', LL('XYLO injoignable : situation non vérifiée', 'XYLO unreachable: position not checked')]]);
+        out.parFamille[7] = [{ titre: LL('Arrêtés préfectoraux termites et mérule — communes du périmètre (XYLO)', 'Prefectoral termite and dry-rot orders — municipalities in scope (XYLO)'), data: await exporter(cv), l: CARTE.L, h: CARTE.H }];
+      }
+    } catch (e) { out.erreurs.push('carte des arrêtés : ' + e.message); }
+    say('Cartes prêtes.');
+    return out;
+  }
+
   function construireRapport(docx, d, options = {}) {
     const {
       Document, Paragraph, TextRun, Table, TableRow, TableCell, WidthType, AlignmentType,
@@ -948,7 +1197,16 @@
         corps.push(p(L('Aucun constat n’a encore pu être établi pour cette famille.', 'No finding has yet been made for this family.'), { italics: true, color: COUL.gris }));
       }
       (f.voyants || []).forEach((v) => corps.push(p([pastille(v.couleur), t(voyLib(v) + ' — ', { bold: true }), t(voyTexte(v))], { indent: { left: 200 } })));
+      // 08/12/2026 — cartes de la famille (arbitrages de JFD : une carte par famille, cadrage par commune, section ou secteur, plafond 10)
+      const CT = options.cartes || {};
+      if (ImageRun) ((CT.parFamille || {})[f.numero] || []).forEach((x) => {
+        corps.push(p([t(x.titre, { bold: true, size: 18, color: COUL.nuit, brut: true })], { before: 160, after: 60, keepNext: true }));
+        corps.push(new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 160 }, children: [new ImageRun({ data: x.data, transformation: { width: 620, height: Math.round(620 * x.h / x.l) } })] }));
+      });
+      if ((CT.horsCadre || {})[f.numero]) corps.push(p(L('Cartes non reproduites (plafond de dix par famille), à consulter sur la carte interactive du dossier : ', 'Maps not reproduced (limit of ten per family), see the interactive map of the file: ') + CT.horsCadre[f.numero].join(' ; ') + '.', { italics: true, size: 17, color: COUL.gris, brut: true }));
+      if ((CT.absentes || {})[f.numero]) corps.push(p(CT.absentes[f.numero], { italics: true, size: 17, color: COUL.gris, brut: true }));
     });
+    if (options.cartes && (options.cartes.erreurs || []).length) corps.push(p(L('Cartes : sources non obtenues lors de la fabrication — ', 'Maps: sources not obtained when the report was produced — ') + options.cartes.erreurs.slice(0, 12).join(' ; ') + '.', { italics: true, size: 16, color: COUL.gris, brut: true }));
 
     // ---------- 4. Organigramme des sociétés
     corps.push(titre(L('3. Organigramme des sociétés examinées', '3. Chart of the companies examined'), 1, 'm_s3'));
@@ -1057,7 +1315,7 @@
     return a.download;
   }
 
-  const api = { construireRapport, telechargerRapport, nomFichier, VERSION: '2.0' };
+  const api = { construireRapport, telechargerRapport, nomFichier, preparerCartes, VERSION: '2.1' };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   racine.MarteauRapport = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -2364,7 +2622,8 @@ async function afficherEtat(ref) {
     const b = $('#rapport-word'); b.disabled = true; const avant = b.textContent; b.textContent = 'Rédaction du rapport…';
     try {
       if (!window.MarteauRapport) throw new Error('module rapport non chargé, rechargez la page');
-      const nom = await window.MarteauRapport.telechargerRapport(d, { interne: true, taux: compteurDossier(d).nonAnalyse ? null : compteurDossier(d).pc });
+      const cartes = await window.MarteauRapport.preparerCartes(d, (x) => { b.textContent = x; }, 'fr').catch((x) => ({ erreurs: [x.message] }));
+      const nom = await window.MarteauRapport.telechargerRapport(d, { interne: true, cartes, taux: compteurDossier(d).nonAnalyse ? null : compteurDossier(d).pc });
       b.textContent = 'Rapport téléchargé ✓'; b.title = nom;
     } catch (err) { b.textContent = avant; alert('Rapport impossible : ' + err.message); }
     finally { b.disabled = false; setTimeout(() => { b.textContent = avant; }, 3000); }
@@ -2377,7 +2636,8 @@ async function afficherEtat(ref) {
       try {
         if (!window.MarteauRapport) throw new Error('module rapport non chargé, rechargez la page');
         const cc = compteurDossier(d);
-        const nom = await window.MarteauRapport.telechargerRapport(d, { client: true, lang, taux: cc.nonAnalyse ? null : cc.pc });
+        const cartes = await window.MarteauRapport.preparerCartes(d, (x) => { bc.textContent = x; }, lang).catch((x) => ({ erreurs: [x.message] }));
+        const nom = await window.MarteauRapport.telechargerRapport(d, { client: true, lang, cartes, taux: cc.nonAnalyse ? null : cc.pc });
         bc.textContent = 'Rapport téléchargé ✓'; bc.title = nom;
       } catch (err) { bc.textContent = avant; alert('Rapport impossible : ' + err.message); }
       finally { bc.disabled = false; setTimeout(() => { bc.textContent = avant; }, 3000); }
