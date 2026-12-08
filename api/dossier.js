@@ -638,6 +638,8 @@ async function lire(res, ref) {
       // (distinguer une divergence d'une simple attente).
       code: v.phrase_code,
       texte: rendre(v.phrase_code, v.precisions).texte,
+      // 08/12/2026 — les valeurs substituées, pour rendre la même phrase en anglais (rapport client en anglais)
+      precisions: v.precisions && typeof v.precisions === 'object' ? v.precisions : {},
     }));
     // La couleur de la famille est la plus grave de ses voyants. C'est
     // elle qui peint le bandeau de la famille (arbitrage du 10/09).
