@@ -327,6 +327,18 @@
       <div id="liens-res" style="margin-top:14px"></div>
     </section>
 
+    <!-- 09/12/2026 (arbitrage JFD) : bénéficiaires effectifs lus au registre par le relais unique de VITIS -->
+    <section class="carte">
+      <h2 style="font-size:18px;margin-bottom:4px">Bénéficiaires effectifs</h2>
+      <p class="att" style="margin:0 0 12px">
+        Lus au registre des bénéficiaires effectifs (INPI) par VITIS, avec votre connexion du matin.
+        <b>Accès réservé à l’étude</b> au titre de ses obligations de vigilance : ces données ne vont ni dans le rapport
+        ni dans aucun document remis au client, et ne se transmettent pas.
+      </p>
+      <button id="rbe">Lire les bénéficiaires effectifs</button>
+      <div id="rbe-res" style="margin-top:14px"></div>
+    </section>
+
     <section class="carte">
       <h2 style="font-size:18px;margin-bottom:4px">Validation fine du périmètre</h2>
       <p class="att" style="margin:0 0 12px">
@@ -1925,6 +1937,40 @@ $('#go').addEventListener('click', async () => {
     $('#etat').innerHTML = '<span style="color:#A01040">REDPAR indisponible — portefeuille à retraiter : '
       + e(err.message) + '</span>';
   } finally { $('#go').disabled = false; }
+});
+
+// 09/12/2026 : BÉNÉFICIAIRES EFFECTIFS — relais unique de VITIS (seul outil connecté à l'INPI). L'appel part de cette page avec
+// le jeton Google de la connexion du matin ; VITIS vérifie auprès de Google que le compte est de l'étude. Rien n'est gardé ici.
+const RBE_RELAIS = 'https://vitis-pi.vercel.app/api/rne?be=';
+const RBE_COLONNES = '<tr><th>Bénéficiaire</th><th>Mode de contrôle</th><th class="num">Capital</th><th class="num">Droits de vote</th><th>Nationalité</th><th>Pays de résidence</th><th>Représentant légal</th><th>Déclaré le</th></tr>';
+function rbeLigne(x) {
+  const pc = (v) => v == null ? '—' : n(v) + ' %';
+  const dt = (d) => !d ? '—' : d.length === 7 ? d.slice(5, 7) + '/' + d.slice(0, 4) : d.split('-').reverse().join('/');
+  return '<tr><td><b>' + e([x.prenoms, x.nom].filter(Boolean).join(' ') || '—') + '</b>' + (x.naissance ? '<br><span class="att">né(e) en ' + e(x.naissance) + '</span>' : '') + '</td><td>'
+    + (x.modes.length ? x.modes.map(e).join('<br>') : 'non précisé') + '</td><td class="num">' + pc(x.capital_pct) + '</td><td class="num">' + pc(x.votes_pct) + '</td><td>' + e(x.nationalite || '—')
+    + '</td><td>' + e(x.pays_residence || '—') + '</td><td>' + (x.representant_legal ? 'oui' : 'non') + '</td><td>' + dt(x.declare_le) + (x.fin_le ? '<br><span class="att">fin le ' + dt(x.fin_le) + '</span>' : '') + '</td></tr>';
+}
+$('#rbe').addEventListener('click', async () => {
+  if (!PHOTO || !PHOTO.societe.siren) { $('#rbe-res').innerHTML = '<div class="alerte">Aucun SIREN résolu — lancez d\'abord l\'audit.</div>'; return; }
+  $('#rbe').disabled = true;
+  $('#rbe-res').innerHTML = '<div class="att">Lecture du registre des bénéficiaires effectifs…</div>';
+  try {
+    const jeton = window.FidalAcces && FidalAcces.jeton ? await FidalAcces.jeton() : null;
+    if (!jeton) throw new Error('pas de connexion Google : ouvrez la connexion du matin, puis recommencez');
+    const r = await fetch(RBE_RELAIS + PHOTO.societe.siren, { headers: { Authorization: 'Bearer ' + jeton, 'X-Fidal-Outil': 'marteau' }, cache: 'no-store' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.erreur || ('VITIS ' + r.status));
+    const actifs = d.beneficiaires.filter((x) => x.actif), anciens = d.beneficiaires.filter((x) => !x.actif);
+    let h = '<p class="att">' + n(actifs.length) + ' bénéficiaire(s) effectif(s) actif(s) au registre, interrogé le ' + new Date(d.interroge_le).toLocaleString('fr-FR') + '.'
+      + (d.nombre_actifs_annonce != null && d.nombre_actifs_annonce !== actifs.length ? ' <b>Le registre en annonce ' + n(d.nombre_actifs_annonce) + ' : vérifier sur data.inpi.fr.</b>' : '') + '</p>';
+    h += actifs.length ? '<div style="overflow-x:auto"><table><thead>' + RBE_COLONNES + '</thead><tbody>' + actifs.map(rbeLigne).join('') + '</tbody></table></div>'
+      : '<p class="att">' + (d.fiches_lues ? 'Aucun bénéficiaire effectif actif dans la déclaration.' : 'Aucune déclaration de bénéficiaires effectifs au registre.') + '</p>';
+    if (anciens.length) h += '<details style="margin-top:10px"><summary>Déclarations antérieures (' + n(anciens.length) + ')</summary><div style="overflow-x:auto"><table><thead>' + RBE_COLONNES + '</thead><tbody>' + anciens.map(rbeLigne).join('') + '</tbody></table></div></details>';
+    h += '<p class="att" style="margin-top:10px">' + e(d.source) + '. Déclaration de la société, non contrôlée sur le fond : la confronter aux statuts et au registre des mouvements de titres.</p>';
+    $('#rbe-res').innerHTML = h;
+  } catch (err) {
+    $('#rbe-res').innerHTML = '<div class="alerte">Bénéficiaires effectifs indisponibles : ' + e(err.message) + '</div>';
+  } finally { $('#rbe').disabled = false; }
 });
 
 $('#liens').addEventListener('click', async () => {
