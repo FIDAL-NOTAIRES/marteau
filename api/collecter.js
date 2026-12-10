@@ -33,6 +33,7 @@
 // `lib/collecte.js` fait déjà tout cela. On l'utilise.
 // ---------------------------------------------------------------------
 
+import { garder } from './_acces.js';   // 10/12/2026 : garde CARNET (arbitrage de JFD du 08/12)
 import { db, journaliser } from '../lib/db.js';
 import {
   collecterSociete, parLots, appelBorne,
@@ -255,6 +256,8 @@ export default async function handler(req, res) {
   }
 
   if (req.method !== 'POST') return res.status(405).json({ erreur: 'POST attendu' });
+  // 10/12/2026 (arbitrage de JFD du 08/12) : la personne est vérifiée auprès de CARNET ; sans droit sur MARTEAU, rien n'est lu ni écrit.
+  if (!(await garder(req, res))) return;
 
   if (req.body?.action === 'reprise') {
     try { return await reprise(req, res); }
