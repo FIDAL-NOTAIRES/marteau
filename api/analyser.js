@@ -813,6 +813,12 @@ export default async function handler(req, res) {
     // pour que le rapport d'un audit relancé dise « ce qui a changé depuis le dernier audit ». Le journal étant chaîné,
     // cette trace ne peut pas être réécrite après coup.
     const etat = voyants.filter((v) => PHRASES[v.code]).map((v) => ({ k: PHRASES[v.code].famille + '.' + PHRASES[v.code].voyant, c: PHRASES[v.code].couleur, p: v.code }));
+    // 10/12/2026 (arbitrage de JFD du 08/12 en gare, même règle que VITIS envoi 180) : les ÉCARTS entre deux audits vont AU JOURNAL
+    // seulement (plus de page dans le rapport client) ; référence = l'analyse IMMÉDIATEMENT PRÉCÉDENTE, même faite le même jour.
+    const precedente = (await sql`
+      SELECT le, detail FROM marteau_journal
+       WHERE dossier_id = ${d.id} AND quoi = 'analyse calculée'
+       ORDER BY id DESC LIMIT 1`)[0] || null;
     await journaliser(d.id, String(qui).trim().toUpperCase(), 'analyse calculée', {
       etat,
       pieces_demandables: demandables,
@@ -821,6 +827,37 @@ export default async function handler(req, res) {
       // coup, sur quel périmètre il a été établi.
       parcelles: { auditee: parc.total, autres: parc.autres },
     });
+    if (precedente && precedente.detail && Array.isArray(precedente.detail.etat)) {
+      try {
+        const ORDRE_C = { canard: 0, jaune: 1, orange: 2, carmin: 3 };
+        const pire = (et) => { const m = new Map(); et.forEach((v) => { const x = m.get(v.k); if (!x || ORDRE_C[v.c] > ORDRE_C[x]) m.set(v.k, v.c); }); return m; };
+        const av = pire(precedente.detail.etat), ap = pire(etat);
+        const libs = new Map((await sql`SELECT famille, code, libelle FROM marteau_voyant_ref`).map((r) => [r.famille + '.' + r.code, r.libelle]));
+        const k = { aggraves: 0, apparus: 0, ameliores: 0, disparus: 0, pieces_recues: 0 }, L = [];
+        const lignesVoy = [];
+        new Set([...av.keys(), ...ap.keys()]).forEach((cle) => {
+          const a = av.get(cle) || null, b = ap.get(cle) || null; if (a === b) return;
+          const sens = !a ? 'apparus' : !b ? 'disparus' : ORDRE_C[b] > ORDRE_C[a] ? 'aggraves' : 'ameliores'; k[sens]++;
+          const lib = String(libs.get(cle) || 'voyant ' + cle).slice(0, 80), fam = Number(cle.split('.')[0]) || 0;
+          const t = sens === 'apparus' ? '+ voyant apparu (' + b + ') : ' + lib : sens === 'disparus' ? '− voyant disparu (était ' + a + ') : ' + lib
+            : (sens === 'aggraves' ? '▲ ' : '▼ ') + lib + ' : ' + a + ' → ' + b;
+          lignesVoy.push({ r: { aggraves: 0, apparus: 1, ameliores: 2, disparus: 3 }[sens], fam, t });
+        });
+        lignesVoy.sort((x, y) => x.r - y.r || x.fam - y.fam).forEach((x) => L.push('F' + x.fam + ' ' + x.t));
+        const recues = await sql`
+          SELECT libelle FROM marteau_piece
+           WHERE dossier_id = ${d.id} AND depose_le IS NOT NULL AND depose_le > ${precedente.le}
+           ORDER BY depose_le`;
+        recues.forEach((x) => { k.pieces_recues++; L.push('✓ pièce reçue depuis : ' + String(x.libelle || '').slice(0, 90)); });
+        const lignes = []; let tl = 0;
+        for (const l of L) { if (tl + l.length > 2600) { lignes.push('… et ' + (L.length - lignes.length) + ' autre(s) écart(s)'); break; } lignes.push(l); tl += l.length + 4; }
+        const resume = [[k.aggraves, 'voyant aggravé', 'voyants aggravés'], [k.apparus, 'voyant apparu', 'voyants apparus'], [k.ameliores, 'voyant amélioré', 'voyants améliorés'],
+          [k.disparus, 'voyant disparu', 'voyants disparus'], [k.pieces_recues, 'pièce reçue', 'pièces reçues']]
+          .filter((m) => m[0]).map((m) => m[0] + ' ' + (m[0] > 1 ? m[2] : m[1])).join(', ') || 'aucun changement';
+        await journaliser(d.id, String(qui).trim().toUpperCase(), lignes.length ? 'écarts depuis l’analyse précédente' : 'aucun écart depuis l’analyse précédente',
+          { reference_le: precedente.le, resume, ...k, lignes });
+      } catch (e) { console.error('[MARTEAU] écarts', e); }   // une comparaison impossible ne doit pas faire échouer l'analyse
+    }
     const [{ tete: empreinte }] = await sql`SELECT marteau_journal_tete() AS tete`;
 
     // Le rangement attendu, DÉDUIT du code — jamais stocké, sinon il y
