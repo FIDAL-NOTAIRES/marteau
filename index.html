@@ -456,10 +456,15 @@ accesVerifier();
             <option value="MP">POGNAN Mathieu — Champigny</option>
           </select>
         </div>
-        <div style="flex:0 0 160px">
+        <div style="flex:0 0 140px">
           <label for="collab">Collaborateur</label>
-          <input type="text" id="collab" placeholder="ND, NDI…" autocomplete="off" maxlength="6">
+          <input type="text" id="collab" list="dl-collab" placeholder="ND, NDI…" autocomplete="off" maxlength="6">
         </div>
+        <div style="flex:0 0 140px">
+          <label for="collab2">2e collaborateur</label>
+          <input type="text" id="collab2" list="dl-collab" placeholder="facultatif" autocomplete="off" maxlength="6">
+        </div>
+        <datalist id="dl-collab"></datalist>
       </div>
       <!-- 09/11/2026 — informations d'ouverture (migration 012). Le type
            d'opération commande les couleurs pièce par pièce (vente de
@@ -1278,7 +1283,7 @@ accesVerifier();
       p([t(doss.denomination || '—', { bold: true, size: 32, brut: true })], { after: 80 }),
       p([t('SIREN ' + (doss.siren || '—'), { size: 22, color: COUL.gris, brut: true })], { after: 600 }),
       p([t(L('Dossier ', 'File '), { size: 20 }), t(doss.reference || '—', { bold: true, size: 20 })], { after: 40 }),
-      p([t(L('Associé en charge : ', 'Partner in charge: ') + (doss.associe || '—') + (doss.collaborateur ? L(' · collaborateur : ', ' · associate: ') + doss.collaborateur : ''), { size: 20, brut: true })], { after: 40 }),
+      p([t(L('Associé en charge : ', 'Partner in charge: ') + (doss.associe || '—') + (doss.collaborateur ? (String(doss.collaborateur).includes('/') ? L(' · collaborateurs : ', ' · associates: ') + String(doss.collaborateur).split('/').join(', ') : L(' · collaborateur : ', ' · associate: ') + doss.collaborateur) : ''), { size: 20, brut: true })], { after: 40 }),
       p([t(EN ? [doss.numero_kivia ? 'Kivia ' + doss.numero_kivia : 'Kivia number not entered',
         doss.delai_audit_jours ? 'audit within ' + doss.delai_audit_jours + ' days' : 'audit period not entered',
         doss.date_signature_prevue ? 'signing planned on ' + dateFr(doss.date_signature_prevue) : 'signing not dated'].join(' · ')
@@ -1613,7 +1618,7 @@ function compteurDossier(d) {
 /* 08/12/2026 — COMPTEUR PAR GROUPE (arbitrage de JFD) : le total du dossier reste en tête ; le détail par groupe
    est REPLIÉ, il se déplie d'un clic ; le rapport ne cite que les groupes incomplets. Une information est
    rattachée au groupe de la parcelle que vise son voyant ; celles qui ne visent aucune parcelle (société,
-   registre, dossier) sont « communes au dossier » et ne pèsent sur aucun groupe en particulier. */
+   registre, dossier) sont « communes à tout le dossier » et ne pèsent sur aucun groupe en particulier. */
 function compteurParGroupe(d, c) {
   c = c || compteurDossier(d);
   const lignes = (d.groupes || []).map((g) => {
@@ -1636,7 +1641,7 @@ function compteurGroupesHtml(d, c) {
     + G.lignes.map((g) => '<tr><td>' + camembertSvg(g, 26) + '</td><td><b>' + String(g.numero).padStart(4, '0') + '</b> ' + e(String(g.nom || '').replace(/^Groupe \d{4} — /, ''))
       + ' <span style="color:#5b6573">· ' + g.parcelles + ' parcelle' + (g.parcelles > 1 ? 's' : '') + (g.source === 'FUSION' ? ' · repris de FUSION' : '') + '</span></td><td>'
       + (g.nonAnalyse ? '<span style="color:#5b6573">aucune information propre au groupe</span>' : g.incomplets.length ? g.incomplets.length + ' à compléter' : 'complet') + '</td></tr>').join('')
-    + '</tbody></table><p class="vide" style="margin:4px 0 0">Informations communes au dossier (société, registres) : ' + G.communes
+    + '</tbody></table><p class="vide" style="margin:4px 0 0">Commun à tout le dossier (société, registres) : ' + G.communes
     + (G.communesIncompletes ? ', dont ' + G.communesIncompletes + ' à compléter' : '') + '.</p></details>';
 }
 function camembertSvg(c, taille) {
@@ -2631,8 +2636,15 @@ async function carnetLire(forcer) {
     const r = await accesAppel('/api/carnet', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jeton }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.erreur || ('HTTP ' + r.status));
-    CARNET_M.personnes = Array.isArray(d.personnes) ? d.personnes : []; CARNET_M.statut = 'charge'; CARNET_M.erreur = null;
+    CARNET_M.personnes = Array.isArray(d.personnes) ? d.personnes : []; CARNET_M.statut = 'charge'; CARNET_M.erreur = null; remplirListeCollab();
   } catch (err) { CARNET_M.statut = 'echec'; CARNET_M.erreur = err.message; }
+}
+// 10/12/2026 — deux collaborateurs par dossier : la colonne garde « EB » ou « EB/RT ».
+const collabsDe = (doss) => String((doss && doss.collaborateur) || '').split('/').map((x) => x.trim()).filter(Boolean);
+function remplirListeCollab() {
+  const dl = document.getElementById('dl-collab'); if (!dl || !CARNET_M.personnes.length) return;
+  dl.innerHTML = CARNET_M.personnes.filter((p) => p.initiales)
+    .map((p) => '<option value="' + e(String(p.initiales).toUpperCase()) + '">' + e((p.prenom + ' ' + p.nom).trim()) + '</option>').join('');
 }
 function personneParInitiales(ini, associe) {
   const i = String(ini || '').trim().toUpperCase(); if (!i) return null;
@@ -2699,7 +2711,7 @@ function telechargerEml(nom, eml) {
   a.download = nom.replace(/[\\/:*?"<>|]/g, '') + '.eml'; document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
-const ccCollab = (doss) => { const c = personneParInitiales(doss.collaborateur); return c && c.courriel ? c.courriel : ''; };
+const ccCollab = (doss) => collabsDe(doss).map((x) => personneParInitiales(x)).filter((c) => c && c.courriel).map((c) => c.courriel).join(', ');
 async function brouillonDemande(q) {
   const doss = DERNIER_ETAT.dossier, signe = await signataire(doss); if (!signe) return;
   const html = htmlMessage(texteEnHtml(String(q.corps).replace(/\n*Bien cordialement,\s*$/, '\n\nBien cordialement,')), signe);
@@ -2714,7 +2726,7 @@ async function courrielAssistante(ref) {
   // les demandes rédigeables sont préparées (sans rien écrire) et jointes, chacune en brouillon prêt à partir
   let demandes = [];
   const ids = ouvertes.filter((x) => x.statut === 'demandable').map((x) => x.id);
-  if (ids.length) { try { demandes = (await posterDossier('preparer', { dossier: ref, pieces: ids, qui: (($('#collab') && $('#collab').value) || ($('#assoc') && $('#assoc').value) || doss.collaborateur || doss.associe || 'JFD').trim().toUpperCase() })).demandes || []; } catch (err) { window.alert(err.message); return; } }
+  if (ids.length) { try { demandes = (await posterDossier('preparer', { dossier: ref, pieces: ids, qui: (($('#collab') && $('#collab').value) || ($('#assoc') && $('#assoc').value) || collabsDe(doss)[0] || doss.associe || 'JFD').trim().toUpperCase() })).demandes || []; } catch (err) { window.alert(err.message); return; } }
   const cc = ccCollab(doss);
   const jointes = demandes.map((q) => ({ nom: doss.reference + ' - ' + q.titre + '.eml',
     contenu: emlTexte('', '', q.objet, htmlMessage(texteEnHtml(q.corps), signe)) }));
@@ -2764,7 +2776,7 @@ async function afficherEtat(ref) {
   const role = (s) => s.role_fusion ? ' · ' + e(s.role_fusion) : '';
 
   let t = '<div class="info"><b>Dossier ' + e(d.dossier.reference) + '</b> — ' + e(d.dossier.denomination || d.dossier.siren)
-    + ' · associé ' + e(d.dossier.associe) + (d.dossier.collaborateur ? ' · collaborateur ' + e(d.dossier.collaborateur) : '')
+    + ' · associé ' + e(d.dossier.associe) + (d.dossier.collaborateur ? (collabsDe(d.dossier).length > 1 ? ' · collaborateurs ' : ' · collaborateur ') + e(collabsDe(d.dossier).join(', ')) : '')
     + ' · ouvert le ' + new Date(d.dossier.ouvert_le).toLocaleString('fr-FR')
     + ' · <b>' + (d.dossier.etat === 'provisoire' ? 'provisoire' : 'définitif possible') + '</b>'
     + '<br>' + infosOuvertureTexte(d.dossier) + compteurHtml(compteurDossier(d)) + '</div>';
@@ -2818,7 +2830,7 @@ async function afficherEtat(ref) {
       if (!v) { $('#kv-res').innerHTML = '<span style="color:#A01040">Numéro requis.</span>'; return; }
       $('#kv-enreg').disabled = true; $('#kv-res').textContent = 'Enregistrement…';
       try {
-        await posterDossier('modifier', { dossier: ref, numero_kivia: v, qui: (($('#collab') && $('#collab').value) || ($('#assoc') && $('#assoc').value) || d.dossier.collaborateur || d.dossier.associe || 'JFD').trim().toUpperCase() });
+        await posterDossier('modifier', { dossier: ref, numero_kivia: v, qui: (($('#collab') && $('#collab').value) || ($('#assoc') && $('#assoc').value) || collabsDe(d.dossier)[0] || d.dossier.associe || 'JFD').trim().toUpperCase() });
       } catch (err) { $('#kv-res').innerHTML = '<span style="color:#A01040">' + e(err.message) + '</span>'; $('#kv-enreg').disabled = false; return; }
       afficherEtat(ref).catch((err) => { $('#etat-res').innerHTML = '<div class="alerte">' + e(err.message) + '</div>'; });
     };
@@ -2845,6 +2857,8 @@ async function afficherEtat(ref) {
       + '</select></div>'
       + '<div style="flex:0 0 190px"><label for="io-date">Signature prévue</label><input type="date" id="io-date" value="' + e(dd.date_signature_prevue || '') + '"></div>'
       + '<div style="flex:0 0 170px"><label for="io-kivia">N° de dossier Kivia</label><input type="text" id="io-kivia" maxlength="40" autocomplete="off" value="' + e(dd.numero_kivia || '') + '"' + (dd.numero_kivia ? '' : ' style="border-color:#FF982D"') + '></div>'
+      + '<div style="flex:0 0 120px"><label for="io-c1">Collaborateur</label><input type="text" id="io-c1" list="dl-collab" maxlength="6" autocomplete="off" value="' + e(collabsDe(dd)[0] || '') + '"' + (collabsDe(dd).length ? '' : ' style="border-color:#FF982D"') + '></div>'
+      + '<div style="flex:0 0 120px"><label for="io-c2">2e collaborateur</label><input type="text" id="io-c2" list="dl-collab" maxlength="6" autocomplete="off" value="' + e(collabsDe(dd)[1] || '') + '"></div>'
       + '<div style="flex:0 0 auto"><button class="sec" id="io-enreg">Enregistrer ces informations</button></div>'
       + '<div style="flex:1 1 auto" class="att" id="io-res">Sans nouvelle collecte. Laisser la date vide signifie : pas de date prévue.</div></div>';
   }
@@ -2965,6 +2979,7 @@ async function afficherEtat(ref) {
     .filter((k) => !nature || k.dataset.nature === nature).map((k) => Number(k.dataset.id));
   const quiDem = () => ($('#collab').value || $('#assoc').value || 'JFD').trim().toUpperCase();
   chargerDepot(ref, quiDem);
+  if ($('#io-c1')) { if (CARNET_M.statut === 'charge') remplirListeCollab(); else carnetLire(false).catch(() => {}); }
 
   $('#risques-go').addEventListener('click', () => lancerRisques(ref, quiDem()));
   if ($('#io-enreg')) $('#io-enreg').addEventListener('click', async () => {
@@ -2977,6 +2992,7 @@ async function afficherEtat(ref) {
         delai_audit_jours: $('#io-delai').value ? Number($('#io-delai').value) : null,
         date_signature_prevue: $('#io-date').value || null,
         numero_kivia: $('#io-kivia').value.trim() || null,
+        collaborateurs: [$('#io-c1').value, $('#io-c2').value].map((x) => x.trim().toUpperCase()).filter(Boolean),
       });
       if (!r.modifie.length) { $('#io-res').textContent = 'Rien n’a changé.'; b.disabled = false; return; }
       await afficherEtat(ref);
@@ -3223,6 +3239,7 @@ $('#enreg').addEventListener('click', async () => {
   }
   const associe = $('#assoc').value.trim().toUpperCase();
   const collab = $('#collab').value.trim().toUpperCase();
+  const collab2 = ($('#collab2') ? $('#collab2').value : '').trim().toUpperCase();
   if (!associe) { $('#enreg-res').innerHTML = '<div class="alerte">L\'associé en charge est requis : c\'est lui que la réserve systématique désigne.</div>'; return; }
   // 09/11/2026 — informations d'ouverture. Le serveur les exige à la
   // création ; on prévient ici pour ne pas faire un aller-retour inutile.
@@ -3238,7 +3255,7 @@ $('#enreg').addEventListener('click', async () => {
   try {
     const d1 = await posterDossier('ouvrir', {
       siren: PHOTO.societe.siren, denomination: PHOTO.societe.denomination,
-      associe, collaborateur: collab || null, qui: collab || associe,
+      associe, collaborateurs: [collab, collab2].filter(Boolean), qui: collab || collab2 || associe,
       type_operation: typeOp, delai_audit_jours: Number(delai),
       date_signature_prevue: dateSign || null,
       numero_kivia: kivia,
