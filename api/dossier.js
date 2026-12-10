@@ -53,6 +53,18 @@ import { echeanceAudit, alerteDelai } from '../lib/delais.js';
 const estSiren = (v) => /^\d{9}$/.test(String(v ?? ''));
 const aujourdhui = () => new Date().toLocaleDateString('fr-FR');
 const majuscule = (v) => String(v ?? '').trim().toUpperCase();
+// 10/12/2026 (arbitrage de JFD) — DEUX COLLABORATEURS par dossier, comme VITIS. Sans migration :
+// la colonne texte `collaborateur` garde « EB » ou « EB/RT » (le premier est le collaborateur
+// principal). Accepte un tableau ou un texte séparé par / , ; ou espaces ; doublons écartés.
+function normCollabs(v) {
+  const brut = Array.isArray(v) ? v : String(v ?? '').split(/[\/,;]+|\s{2,}/);
+  const l = [];
+  for (const x of brut) { const t = majuscule(x).replace(/\s+/g, ' '); if (t && !l.includes(t)) l.push(t); }
+  return l.slice(0, 2);
+}
+const collabsTexte = (l) => (l && l.length ? l.join('/') : null);
+const listeCollabs = (texte) => normCollabs(texte);
+const premierCollab = (texte) => listeCollabs(texte)[0] || '';
 
 // 09/11/2026 — informations d'ouverture (migration 012).
 // Type d'opération : vente de l'immeuble ou cession de parts (arbitrage
@@ -65,7 +77,7 @@ const estDateIso = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v ?? '')) && !isNaN(
 // Lit et valide les trois champs. Rend { valeurs } ou { erreur }.
 // `exiger` : vrai à la création d'un dossier, faux à la reprise d'un
 // dossier existant (on ne complète que ce qui est fourni).
-function infosOuverture({ type_operation, delai_audit_jours, date_signature_prevue, numero_kivia }, exiger) {
+function infosOuverture({ type_operation, delai_audit_jours, date_signature_prevue, numero_kivia, collaborateurs }, exiger) {
   const type = type_operation ? String(type_operation) : null;
   // 21/11/2026 — numéro du dossier dans Kivia : texte libre (le format de
   // Kivia n'est pas contrôlé), espaces resserrés, 40 caractères au plus.
@@ -79,7 +91,14 @@ function infosOuverture({ type_operation, delai_audit_jours, date_signature_prev
   if (exiger && !type) return { erreur: 'type d\u2019opération requis : vente de l\u2019immeuble ou cession de parts' };
   if (exiger && delai == null) return { erreur: 'délai d\u2019audit requis' };
   if (exiger && !kivia) return { erreur: 'numéro de dossier Kivia requis' };
-  return { valeurs: { type, delai, date, kivia } };
+  // collaborateurs : absent = inchangé ; tableau ou texte = remplace (vide = aucun collaborateur)
+  let collab;
+  if (collaborateurs !== undefined) {
+    const l = normCollabs(collaborateurs);
+    if (l.some((x) => x.length > 60)) return { erreur: 'collaborateur : 60 caractères au plus' };
+    collab = collabsTexte(l);
+  }
+  return { valeurs: { type, delai, date, kivia, collab } };
 }
 
 // Échéance de l'audit et alertes de délai : lib/delais.js (partagé avec
@@ -94,12 +113,13 @@ const jourIso = (v) => (v ? (v instanceof Date ? v.toISOString().slice(0, 10) : 
 // déjà ouvert) et par MODIFIER (bloc de la page du dossier).
 // `remplacerDate` : vrai pour MODIFIER, où un champ date vide vaut
 // « plus de date prévue » ; faux pour la reprise, où il ne vaut rien.
-async function appliquerInfos(sql, existant, { type, delai, date, kivia }, auteur, remplacerDate) {
+async function appliquerInfos(sql, existant, { type, delai, date, kivia, collab }, auteur, remplacerDate) {
   const avant = {
     type_operation: existant.type_operation ?? null,
     delai_audit_jours: existant.delai_audit_jours ?? null,
     date_signature_prevue: jourIso(existant.date_signature_prevue),
     numero_kivia: existant.numero_kivia ?? null,
+    collaborateur: existant.collaborateur ?? null,
   };
   // Le numéro Kivia ne s'efface jamais par un champ vide : il se corrige.
   const apres = {
@@ -107,6 +127,8 @@ async function appliquerInfos(sql, existant, { type, delai, date, kivia }, auteu
     delai_audit_jours: delai ?? avant.delai_audit_jours,
     date_signature_prevue: remplacerDate ? date : (date ?? avant.date_signature_prevue),
     numero_kivia: kivia ?? avant.numero_kivia,
+    // à la reprise, un champ collaborateur vide ne retire personne ; dans MODIFIER, il retire
+    collaborateur: collab === undefined || (collab === null && !remplacerDate) ? avant.collaborateur : collab,
   };
   const change = Object.keys(apres).filter((k) => apres[k] !== avant[k]);
   if (change.length) {
@@ -115,7 +137,8 @@ async function appliquerInfos(sql, existant, { type, delai, date, kivia }, auteu
          SET type_operation = ${apres.type_operation},
              delai_audit_jours = ${apres.delai_audit_jours}::int,
              date_signature_prevue = ${apres.date_signature_prevue}::date,
-             numero_kivia = ${apres.numero_kivia}
+             numero_kivia = ${apres.numero_kivia},
+             collaborateur = ${apres.collaborateur}
        WHERE id = ${existant.id}
     `;
     await journaliser(existant.id, auteur, 'informations d\u2019ouverture modifiées', {
@@ -598,17 +621,19 @@ export default async function handler(req, res) {
 // c'est voulu, le rapport doit toujours pouvoir sortir.
 
 async function ouvrir(res, corps) {
-  const { siren, denomination, associe, collaborateur, qui } = corps;
+  const { siren, denomination, associe, qui } = corps;
+  if (corps.collaborateurs === undefined && corps.collaborateur != null) corps.collaborateurs = corps.collaborateur;
+  const collaborateur = collabsTexte(normCollabs(corps.collaborateurs));
   if (!estSiren(siren)) return res.status(400).json({ erreur: 'siren requis (9 chiffres)' });
   if (!associe) return res.status(400).json({ erreur: 'associé en charge requis' });
 
-  const auteur = majuscule(qui || collaborateur || associe);
+  const auteur = majuscule(qui || premierCollab(collaborateur) || associe);
   const sql = db();
 
   // Un dossier déjà ouvert sur ce SIREN et non clos est repris, pas
   // doublé : l'audit relancé repart de l'état précédent (mémo § 4.6).
   const [existant] = await sql`
-    SELECT id, reference, type_operation, delai_audit_jours, date_signature_prevue, numero_kivia
+    SELECT id, reference, type_operation, delai_audit_jours, date_signature_prevue, numero_kivia, collaborateur
       FROM marteau_dossier
      WHERE siren_tete = ${siren} AND clos_le IS NULL
      ORDER BY ouvert_le DESC LIMIT 1
@@ -648,7 +673,7 @@ async function ouvrir(res, corps) {
     SELECT ${annee} || '-' || lpad(n.suivant::text, 4, '0'),
            ${siren}, ${denomination ?? null},
            ${majuscule(associe)},
-           ${collaborateur ? majuscule(collaborateur) : null},
+           ${collaborateur},
            ${type}, ${delai}::int, ${date}::date, ${kivia}
       FROM n, v
     RETURNING id, reference
@@ -664,7 +689,7 @@ async function ouvrir(res, corps) {
   await journaliser(d.id, auteur, 'dossier ouvert', {
     siren, denomination: denomination ?? null, associe: majuscule(associe),
     type_operation: type, delai_audit_jours: delai, date_signature_prevue: date,
-    numero_kivia: kivia,
+    numero_kivia: kivia, collaborateurs: listeCollabs(collaborateur),
   });
 
   const [{ tete }] = await sql`SELECT marteau_journal_tete() AS tete`;
@@ -693,7 +718,7 @@ async function modifier(res, corps) {
   `;
   if (!d) return res.status(404).json({ erreur: `dossier ${ref} inconnu` });
   if (d.clos_le) return res.status(409).json({ erreur: 'dossier clos : informations figées' });
-  const auteur = majuscule(corps.qui || d.collaborateur || d.associe_en_charge);
+  const auteur = majuscule(corps.qui || premierCollab(d.collaborateur) || d.associe_en_charge);
   const change = await appliquerInfos(sql, d, lu.valeurs, auteur, true);
   return res.status(200).json({ dossier: d.reference, modifie: change });
 }
@@ -1093,12 +1118,16 @@ async function synthese(res, q) {
         : x.statut === 'demandable' ? 'jamais demandée' : 'demandée' + (x.relances ? ', ' + plur(x.relances, 'relance', 'relances') : '') + ', non reçue')),
       ...reserves.map((x) => 'Réserve ouverte : ' + x.libelle),
     ];
-    const cle = sansAccent(d.collaborateur) || '—';
-    if (!parCollab.has(cle)) {
-      const p = trouverPersonne(personnes, d.collaborateur);
-      parCollab.set(cle, { nom: p ? (p.prenom + ' ' + p.nom).trim() : (d.collaborateur || 'Sans collaborateur désigné'), courriel: p && p.courriel ? p.courriel : null, dossiers: [] });
-    }
-    parCollab.get(cle).dossiers.push({ reference: d.reference, denomination: d.denomination_tete || '', ligne, points, lien: base + '/#' + d.reference });
+    // 10/12/2026 — jusqu'à deux collaborateurs : le dossier figure chez chacun (comme VITIS) ;
+    // une même personne saisie par ses initiales ou par son nom n'a qu'une rubrique.
+    const collabs = listeCollabs(d.collaborateur);
+    (collabs.length ? collabs : ['']).forEach((c, rang) => {
+      const p = c ? trouverPersonne(personnes, c) : null;
+      const cle = p ? 'p' + (p.id ?? sansAccent(p.prenom + ' ' + p.nom)) : (sansAccent(c) || '—');
+      if (!parCollab.has(cle)) parCollab.set(cle, { nom: p ? (p.prenom + ' ' + p.nom).trim() : (c || 'Sans collaborateur désigné'), courriel: p && p.courriel ? p.courriel : null, dossiers: [] });
+      parCollab.get(cle).dossiers.push(Object.assign({ reference: d.reference, denomination: d.denomination_tete || '',
+        ligne: ligne + (rang ? ' — en deuxième collaborateur' : ''), points, lien: base + '/#' + d.reference }, rang ? { role: 'deuxième collaborateur' } : {}));
+    });
   }
   const collaborateurs = [...parCollab.values()].sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
   return res.status(200).json({
