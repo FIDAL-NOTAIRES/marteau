@@ -47,6 +47,7 @@
 import { db, journaliser } from '../lib/db.js';
 import { rendre } from '../lib/phrases.js';
 import { sousFamille, cheminDrive } from '../lib/nomenclature.js';
+import { garder } from './_acces.js';   // 10/12/2026 : garde CARNET (arbitrage de JFD du 08/12)
 import { echeanceAudit, alerteDelai } from '../lib/delais.js';
 
 const estSiren = (v) => /^\d{9}$/.test(String(v ?? ''));
@@ -521,6 +522,11 @@ async function groupesDossier(res, corps) {
 
 export default async function handler(req, res) {
   try {
+    // synthèse de la réunion d'équipe (tâche planifiée du jeudi) : protégée par sa propre clé, sans connexion de personne
+    if (req.method === 'GET' && String((req.query ?? {}).synthese ?? '') === '1') return await synthese(res, req.query);
+  // 10/12/2026 (arbitrage de JFD du 08/12) : la personne est vérifiée auprès de CARNET (connexion jointe par la page) ;
+  // sans droit sur MARTEAU, rien n'est lu ni écrit.
+    if (!(await garder(req, res))) return;
     if (req.method === 'GET') {
       const q = req.query ?? {};
       if (String(q.liste ?? '') === '1') {
