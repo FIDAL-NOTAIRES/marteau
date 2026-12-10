@@ -43,6 +43,7 @@
 
 import { db, journaliser } from '../lib/db.js';
 import { lirePiece, LECTURE_VERSION, extraitsClauses } from '../lib/lecture.js';
+import { garder } from './_acces.js';   // 10/12/2026 : garde CARNET (arbitrage de JFD du 08/12)
 import { journaliserAnonymisation } from '../lib/google.js';
 import {
   FAMILLES_DOC,
@@ -63,6 +64,8 @@ const SEP = '_';
 
 export default async function handler(req, res) {
   try {
+  // 10/12/2026 (arbitrage de JFD du 08/12) : la personne est vérifiée auprès de CARNET ; sans droit sur MARTEAU, rien n'est lu ni écrit.
+    if (!(await garder(req, res))) return;
     if (req.method === 'GET') {
       const q = req.query ?? {};
       // 10/11/2026 — essai du raccordement au journal de l'anonymisation
