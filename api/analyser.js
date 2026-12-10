@@ -48,6 +48,7 @@
 import { db, journaliser } from '../lib/db.js';
 import { plat, denomComparable } from '../lib/lecture.js';
 import { loyerIndexe, moisCouverts } from '../lib/indices.js';
+import { garder } from './_acces.js';   // 10/12/2026 : garde CARNET (arbitrage de JFD du 08/12)
 import { PHRASES } from '../lib/phrases.js';
 import { sousFamille, voyantsAlimentesPar, cheminDrive } from '../lib/nomenclature.js';
 
@@ -60,6 +61,8 @@ const TRAVAUX_MAX = 20; // même plafond que la porte de TRAVAUX
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ erreur: 'POST attendu' });
+  // 10/12/2026 (arbitrage de JFD du 08/12) : la personne est vérifiée auprès de CARNET ; sans droit sur MARTEAU, rien n'est lu ni écrit.
+  if (!(await garder(req, res))) return;
   const { dossier, qui } = req.body ?? {};
   if (!dossier || !qui) return res.status(400).json({ erreur: 'dossier et qui sont requis' });
 
