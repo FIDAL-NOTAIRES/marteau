@@ -19,6 +19,7 @@
 //
 // Lecture seule. Rien n'est écrit, rien n'est envoyé.
 
+import { garder } from './_acces.js';   // 10/12/2026 : garde CARNET (arbitrage de JFD du 08/12)
 import { db } from '../lib/db.js';
 import { alerteDelai } from '../lib/delais.js';
 
@@ -49,6 +50,8 @@ const joursOuvres = (depuis, jusqu) => {
 
 export default async function handler(req, res) {
   try {
+  // 10/12/2026 (arbitrage de JFD du 08/12) : la personne est vérifiée auprès de CARNET ; sans droit sur MARTEAU, rien n'est lu ni écrit.
+    if (!(await garder(req, res))) return;
     const sql = db();
     const maintenant = new Date();
     const reunion = prochaineReunion(maintenant);
