@@ -141,6 +141,48 @@
   .acces-carte button[disabled]{opacity:.5;cursor:wait}
   .acces-carte a{color:var(--nuit);font-size:13px}
   #acces-bandeau{position:fixed;left:12px;bottom:12px;z-index:9000;padding:6px 10px;border-left:4px solid #B8650F;background:#FFF4E8;font-size:12.5px;color:#0F2238;border-radius:3px}
+
+  /* 10/12/2026 (JFD : « aligner la mise en page des outils sur VITIS ») : bandeau-carte FIDAL / NOTAIRES, cartes et contrôles
+     arrondis, page élargie au-delà de 1 280 px (comme VITIS et TRENTE). Feuille de style et bandeau SEULS : aucun script modifié. */
+  :root{--encre:#1B1F24; --or:#D4AF6A; --grisbleu:#5C6670; --filet:#DADFE4; --filet2:#ECEFF2; --fond:#F4F5F7}
+  body{font-size:14.5px; -webkit-font-smoothing:antialiased}
+  header.tete{width:min(1148px,calc(100% - 32px)); margin:20px auto 18px; background:#fff; color:var(--encre);
+    border:1px solid var(--filet); border-bottom:3px solid var(--nuit); border-radius:14px; padding:22px 30px;
+    display:flex; align-items:center; gap:26px}
+  .tete .marque{display:flex; align-items:baseline; gap:8px; white-space:nowrap}
+  .tete .marque .fidal{font:400 27px/1 Georgia,"Times New Roman",serif; letter-spacing:1px; color:var(--encre)}
+  .tete .marque .oblique{font:300 34px/1 Georgia,serif; color:var(--or); transform:translateY(2px)}
+  .tete .marque .notaires{font:500 11.5px/1 "Segoe UI",system-ui,sans-serif; letter-spacing:2.6px; color:var(--encre)}
+  .tete .titre{flex:1; min-width:0; padding-left:26px; border-left:1px solid var(--filet)}
+  header.tete h1{margin:0; font:400 36px/1.05 Georgia,"Times New Roman",serif; letter-spacing:1px; color:var(--encre)}
+  .tete .titre p{margin:8px 0 0; color:var(--grisbleu); font:500 12.5px/1.3 "Segoe UI",system-ui,sans-serif; letter-spacing:3.2px; text-transform:uppercase}
+  .tete .actions-tete{display:flex; align-items:center; gap:12px; flex:0 0 auto}
+  .tete .lien-reunion{color:var(--canard); font-size:14px; font-weight:600; text-decoration:none; border:1px solid var(--filet); border-radius:10px; padding:8px 14px}
+  .tete .lien-reunion:hover{background:#EEF6F7}
+  .tete #retour-haut{background:var(--nuit); color:#fff; border:1px solid var(--nuit); border-radius:10px; padding:9px 16px; font-size:14.5px; font-weight:600}
+  .tete #retour-haut:hover{background:#1B3651}
+  .tete .picto{width:46px; height:54px; flex:none; color:var(--grisbleu)}
+  main{max-width:1180px; padding:0 16px 60px}
+  .carte{border-radius:12px; border-color:var(--filet)}
+  .tuile,.fam,.entreprise,.ligne-dossier,.cpt-listes,#carte{border-radius:10px}
+  .ligne-dossier{border-left-width:7px}
+  button{border-radius:10px; font-weight:600; min-height:38px}
+  button.sec{border-color:var(--filet)}
+  input[type=text],input[type=date],select{border-radius:10px; border-color:var(--filet)}
+  .alerte,.info,.provisoire{border-radius:0 10px 10px 0}
+  .badge{border-radius:999px}
+  .outils a{border-radius:999px}
+  @media (min-width:1280px){
+    main{max-width:min(1600px,94vw)}
+    header.tete{width:calc(min(1600px,94vw) - 32px)}
+  }
+  @media (max-width:640px){
+    header.tete{padding:18px; gap:12px; flex-wrap:wrap} .tete .marque{width:100%}
+    .tete .titre{border-left:0; padding-left:0} header.tete h1{font-size:28px}
+    .tete .titre p{letter-spacing:2px; font-size:11.5px} .tete .picto{display:none}
+    .tete .actions-tete{width:100%; flex-wrap:wrap}
+    main{padding:0 10px 40px}
+  }
 </style>
   <script src="https://connexion-omega.vercel.app/bandeau.js" defer></script>
 </head>
@@ -334,15 +376,18 @@ async function accesVerifier(){
 accesVerifier();
 </script>
 
-<header style="display:flex;align-items:center;gap:16px">
-  <div style="flex:1 1 auto">
-    <h1>MARTEAU</h1>
-    <div class="sous">Audit de portefeuille</div>
+<header class="tete">
+  <div class="marque" aria-label="FIDAL Notaires"><span class="fidal">FIDAL</span><span class="oblique">/</span><span class="notaires">NOTAIRES</span></div>
+  <div class="titre"><h1>MARTEAU</h1><p>Audit de portefeuille immobilier</p></div>
+  <!-- 15/10/2026 (JFD) : le retour est dans le bandeau, en haut à droite, bien visible ; absent de l'accueil, libellé selon l'écran -->
+  <div class="actions-tete">
+    <a href="/reunion.html" class="lien-reunion">Note de réunion</a>
+    <button type="button" id="retour-haut" style="display:none">← Accueil</button>
   </div>
-  <a href="/reunion.html" style="flex:0 0 auto;color:var(--cyan);font-size:14px">Note de réunion</a>
-  <!-- 15/10/2026 (JFD) : le retour est dans la barre bleue, en haut à droite, bien visible ;
-       absent de l'accueil, libellé selon l'écran -->
-  <button type="button" id="retour-haut" style="display:none;flex:0 0 auto;background:#fff;color:var(--nuit);border:2px solid #fff;border-radius:8px;padding:9px 18px;font-size:15px;font-weight:600;cursor:pointer">← Accueil</button>
+  <svg class="picto" viewBox="0 0 44 52" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+    <rect x="9" y="8" width="24" height="11" rx="2" transform="rotate(-35 21 13.5)"/>
+    <path d="M24 19l12 17"/><path d="M8 46h22"/><path d="M11 46v-5h16v5"/>
+  </svg>
 </header>
 
 <main>
