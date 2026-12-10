@@ -16,6 +16,8 @@
 //   { jeton } → { personnes: [{ id, nom, prenom, initiales, categorie, courriel, site, sig }] }
 //   Seuls les actifs, et seuls les champs utiles à MARTEAU, sont rendus.
 
+import { garder } from './_acces.js';   // 10/12/2026 : garde CARNET (arbitrage de JFD du 08/12)
+
 async function courrielDuJeton(jeton) {
   if (!jeton) return null;
   const r = await fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)', { headers: { Authorization: 'Bearer ' + jeton } });
@@ -29,6 +31,8 @@ export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   try {
     if (req.method !== 'POST') return res.status(405).json({ erreur: 'POST attendu' });
+    // 10/12/2026 (arbitrage de JFD du 08/12) : la personne est vérifiée auprès de CARNET ; sans droit sur MARTEAU, rien n'est lu ni écrit.
+    if (!(await garder(req, res))) return;
     const corps = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
     const url = String(process.env.CARNET_URL || '').replace(/\/+$/, '');
     const cle = process.env.CARNET_CLE || '';
