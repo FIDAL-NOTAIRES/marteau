@@ -48,6 +48,7 @@ import { db, journaliser } from '../lib/db.js';
 import { rendre } from '../lib/phrases.js';
 import { sousFamille, cheminDrive } from '../lib/nomenclature.js';
 import { garder } from './_acces.js';   // 10/12/2026 : garde CARNET (arbitrage de JFD du 08/12)
+import { emettre, suite } from './_pistis.js';   // 11/12/2026 : rapport définitif enregistré sur PISTIS
 import { echeanceAudit, alerteDelai } from '../lib/delais.js';
 
 const estSiren = (v) => /^\d{9}$/.test(String(v ?? ''));
@@ -591,14 +592,41 @@ export default async function handler(req, res) {
       case 'histo':    return await histo(res, corps);
       case 'risques':  return await risques(res, corps);
       case 'groupes':  return await groupesDossier(res, corps);
+      case 'pistis':   return await pistis(res, corps);
       default:
         return res.status(400).json({
-          erreur: 'action attendue : ouvrir | modifier | lister | lire | lever | preparer | marquer | saisir | histo | risques | groupes',
+          erreur: 'action attendue : ouvrir | modifier | lister | lire | lever | preparer | marquer | saisir | histo | risques | groupes | pistis',
         });
     }
   } catch (e) {
     console.error('[MARTEAU] dossier', e);
     return res.status(500).json({ erreur: e.message });
+  }
+}
+
+// =====================================================================
+// pistis — 11/12/2026 (arbitrages de JFD des 10 et 11/12) : le rapport client DÉFINITIF, produit en PDF par la page,
+// est enregistré sur PISTIS. La page envoie le numéro (tiré avant la fabrication, imprimé dans le code QR), l'empreinte
+// SHA-256 du PDF terminé et le type ; le fichier ne vient jamais ici. Le serveur signe avec la clé de MARTEAU
+// (PISTIS_CLE_PRIVEE) et transmet. Un rapport plus récent du même dossier et du même type fait passer les
+// précédents à l'orange sur PISTIS (« une version plus récente existe »). Chaque enregistrement est inscrit au journal.
+// =====================================================================
+async function pistis(res, corps) {
+  const ref = String(corps.dossier ?? '').trim();
+  const type = String(corps.type ?? '');
+  if (!ref || !['rapport-client', 'rapport-client-en'].includes(type)) return res.status(400).json({ erreur: 'dossier et type requis' });
+  const sql = db();
+  const [d] = await sql`SELECT id FROM marteau_dossier WHERE reference = ${ref}`;
+  if (!d) return res.status(404).json({ erreur: `dossier ${ref} inconnu` });
+  const qui = String(corps.qui ?? '').trim() || 'MARTEAU';
+  try {
+    const r = await emettre({ emetteur: 'marteau', numero: corps.numero, empreinte: corps.empreinte, genere_le: corps.genere_le,
+      site: suite('marteau', ref, type), type });
+    if (!r.deja) await journaliser(d.id, qui, 'rapport définitif enregistré sur PISTIS', {
+      type, numero: String(corps.numero).slice(0, 12) + '…', empreinte: String(corps.empreinte), genere_le: corps.genere_le, fichier: String(corps.libelle ?? '').slice(0, 160) });
+    return res.status(200).json({ ok: true, deja: r.deja });
+  } catch (e) {
+    return res.status(e.code === 'SANS_CLE' ? 503 : 502).json({ erreur: e.message, reessayer: Boolean(e.reessayer) });
   }
 }
 
