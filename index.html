@@ -699,6 +699,9 @@ accesVerifier();
 <script src="https://attente.vercel.app/attente.js?v=5.0" defer></script>
 <!-- 07/11/2026 : rapport d'audit Word, fabriqué dans le navigateur (docx 8, comme PLUME) -->
 <script src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js" defer></script>
+<!-- 11/12/2026 (arbitrage de JFD du 11/12) : rapports en PDF (même rapport, traduit par le module commun docx-pdf) et code PISTIS -->
+<script src="https://connexion-omega.vercel.app/docx-pdf.js" defer></script>
+<script src="https://connexion-omega.vercel.app/pistis-emission.js" defer></script>
 <script>
 /* rapport d'audit — intégré à la page le 07/11/2026 (un seul fichier à téléverser) */
 /* ==========================================================================
@@ -1243,7 +1246,7 @@ accesVerifier();
     const {
       Document, Paragraph, TextRun, Table, TableRow, TableCell, WidthType, AlignmentType,
       BorderStyle, ShadingType, HeadingLevel, Footer, Header, PageNumber, PageBreak,
-      ImageRun, Bookmark, InternalHyperlink,
+      ImageRun, Bookmark, InternalHyperlink, ExternalHyperlink,
     } = docx;
     // 08/12/2026 : rapport en anglais (bouton « Rapport client en anglais »), même contenu, tables fixes ci-dessus
     const EN = options.lang === 'en';
@@ -1356,6 +1359,26 @@ accesVerifier();
         'The findings below are based on public databases (cadastre and land files, BODACC, national business register, cadastral lineage) and on the documents received at the date of the report. They do not replace the examination of the title deeds by the notary.'), { size: 18, italics: true, color: COUL.gris })], { before: 400 }),
     );
     if (EN) corps.push(p([t('Areas are given in hectares (ha), ares (a) and centiares (ca), as in French land records: 1 hectare = 2.471 acres; 1 are = 100 m².', { size: 18, italics: true, color: COUL.gris, brut: true })], { before: 120 }));
+    // 11/12/2026 (arbitrage de JFD du 10 et du 11/12) : rapport DÉFINITIF en PDF — code QR et lien de vérification PISTIS
+    if (options.pistis && ImageRun) {
+      const P = options.pistis, sans = { style: BorderStyle.NONE };
+      const aucun = { top: sans, bottom: sans, left: sans, right: sans };
+      corps.push(new Table({
+        width: { size: LARGEUR, type: WidthType.DXA }, columnWidths: [1900, LARGEUR - 1900],
+        rows: [new TableRow({ cantSplit: true, children: [
+          new TableCell({ width: { size: 1900, type: WidthType.DXA }, borders: aucun, margins: { top: 0, bottom: 0, left: 0, right: 120 },
+            children: [new Paragraph({ children: [new ImageRun({ data: P.png, transformation: { width: 112, height: 112 } })] })] }),
+          new TableCell({ width: { size: LARGEUR - 1900, type: WidthType.DXA }, borders: aucun, margins: { top: 120, bottom: 0, left: 120, right: 0 },
+            children: [
+              p([t(L('Vérifier l’authenticité de ce rapport', 'Check the authenticity of this report'), { bold: true, size: 20, color: COUL.nuit, brut: true })], { after: 60 }),
+              p([t(L('Scannez le code ou ouvrez ', 'Scan the code or open '), { size: 17, color: '4A5562', brut: true }),
+                new ExternalHyperlink({ link: P.lien, children: [t(L('la page de vérification de FIDAL Notaires', 'the FIDAL Notaires verification page'), { size: 17, color: COUL.canard, souligne: true, brut: true })] }),
+                t(L(' : elle confirme la date d’émission et, si vous la déposez, que ce fichier n’a pas été modifié.', ': it confirms the date of issue and, if you upload it, that this file has not been altered.'), { size: 17, color: '4A5562', brut: true })], { after: 60 }),
+              p([t(L('Numéro : ', 'Number: ') + P.numero, { size: 13, color: COUL.gris, brut: true })], { after: 0 }),
+            ] }),
+        ] })],
+      }));
+    }
     corps.push(new Paragraph({ children: [new PageBreak()] }));
 
     // 10/12/2026 (arbitrage de JFD du 08/12 en gare) : la page « Ce qui a changé depuis le dernier audit » est RETIRÉE du rapport
@@ -1593,23 +1616,43 @@ accesVerifier();
     const doss = d.dossier || {};
     const nom = String(doss.denomination || doss.siren || 'dossier').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
     const jour = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    return 'Rapport_audit_' + (doss.reference || '') + '_' + nom + '_' + jour + (options.interne ? '_interne' : options.client ? '_client' : '') + (options.lang === 'en' ? '_EN' : '') + '.docx';
+    return 'Rapport_audit_' + (doss.reference || '') + '_' + nom + '_' + jour + (options.travail ? '_document_de_travail' : options.interne ? '_interne' : options.client ? '_client' : '') + (options.lang === 'en' ? '_EN' : '') + (options.format === 'pdf' ? '.pdf' : '.docx');
   }
 
   // Dans le navigateur : fabrique le fichier et le télécharge.
+  // 11/12/2026 (arbitrages de JFD des 10 et 11/12) : notes et rapports en PDF, Word réservé au « document de travail ».
+  // Le PDF est le même rapport, traduit par le module commun docx-pdf (connexion). Seul le rapport CLIENT DÉFINITIF
+  // (aucune réserve ouverte) porte le code PISTIS : numéro tiré avant la fabrication, empreinte du PDF terminé,
+  // enregistrement signé par le serveur de MARTEAU. Le provisoire et le rapport interne n'en portent pas.
+  const estProvisoire = (d) => ((d.dossier || {}).etat === 'provisoire') || (d.reserves || []).some((r) => !r.levee_le);
   async function telechargerRapport(d, options = {}) {
-    if (!racine.docx) throw new Error('bibliothèque Word non chargée');
-    const doc = construireRapport(racine.docx, d, options);
-    const blob = await racine.docx.Packer.toBlob(doc);
+    const pdf = options.format === 'pdf';
+    const lib = pdf ? racine.FidalDocxPdf : racine.docx;
+    if (!lib) throw new Error(pdf ? 'module PDF non chargé, rechargez la page' : 'bibliothèque Word non chargée');
+    let pistis = null;
+    if (pdf && options.client && !estProvisoire(d)) {
+      if (!racine.FidalPistis) throw new Error('module PISTIS non chargé, rechargez la page');
+      const numero = racine.FidalPistis.numero(), q = await racine.FidalPistis.qr(numero);
+      pistis = { numero, png: q.png, lien: racine.FidalPistis.lien(numero) };
+    }
+    const doc = construireRapport(lib, d, Object.assign({}, options, { pistis }));
+    const blob = await lib.Packer.toBlob(doc);
+    const nom = nomFichier(d, options);
+    let enregistrement = null;
+    if (pistis && options.enregistrer) {
+      const type = 'rapport-client' + (options.lang === 'en' ? '-en' : '');
+      enregistrement = await options.enregistrer({ numero: pistis.numero, empreinte: await racine.FidalPistis.empreinte(blob), type,
+        genere_le: new Date().toISOString(), libelle: nom });
+    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url; a.download = nomFichier(d, options);
+    a.href = url; a.download = nom;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
-    return a.download;
+    return pdf ? { nom, pistis: pistis ? pistis.numero : null, enregistrement } : nom;
   }
 
-  const api = { construireRapport, telechargerRapport, nomFichier, preparerCartes, VERSION: '2.3' };   // 2.3 (10/12/2026) : page des écarts retirée (écarts au journal) ; 2.2 (08/12) l'avait ajoutée
+  const api = { construireRapport, telechargerRapport, nomFichier, preparerCartes, estProvisoire, VERSION: '3.0' };   // 3.0 (11/12/2026) : PDF et code PISTIS   // 2.3 (10/12/2026) : page des écarts retirée (écarts au journal) ; 2.2 (08/12) l'avait ajoutée
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   racine.MarteauRapport = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -1781,12 +1824,33 @@ function compteurAutorisationM(d) {
   if (a && a.statut === 'demande') return { etat: 'demande', c, geste: a, message: 'Accord du notaire demandé le ' + new Date(a.le).toLocaleDateString('fr-FR') + '.' };
   return { etat: 'accord-requis', c, message: 'Vous êtes à ' + c.pc + ' % : la sortie du rapport client demande l\'accord du notaire en charge du dossier.' };
 }
+/* 11/12/2026 — PISTIS : enregistrement du rapport définitif par le serveur de MARTEAU (qui signe), suivi des échecs sur ce poste */
+function pistisEnregistrer(ref, corps) {
+  return window.FidalPistis.enregistrer({ outil: 'marteau', url: '/api/dossier', appel: accesAppel,
+    corps: Object.assign({ action: 'pistis', dossier: ref }, corps), quand: () => pistisAttenteMaj() });
+}
+function pistisAttenteHtml() {
+  const l = window.FidalPistis ? window.FidalPistis.enAttente('marteau') : [];
+  if (!l.length) return '<span id="pistis-attente"></span>';
+  return '<span id="pistis-attente"><br><span class="att" style="color:#A01040">' + l.length + ' rapport' + (l.length > 1 ? 's' : '') + ' non enregistré' + (l.length > 1 ? 's' : '') + ' sur PISTIS : </span>'
+    + l.map((x) => '<button class="cpt-g" type="button" data-pistis="' + e(x.corps.numero) + '" title="' + e(x.erreur || '') + '">Renvoyer ' + e(x.libelle || x.corps.type) + '</button>').join(' ') + '</span>';
+}
+function pistisAttenteMaj() { const z = document.getElementById('pistis-attente'); if (!z) return; z.outerHTML = pistisAttenteHtml(); pistisAttenteBrancher(); }
+function pistisAttenteBrancher() {
+  document.querySelectorAll('#pistis-attente button[data-pistis]').forEach((b) => b.addEventListener('click', async () => {
+    b.disabled = true; const r = await window.FidalPistis.renvoyer(b.dataset.pistis, accesAppel);
+    if (!r.ok) { alert('Renvoi impossible : ' + r.erreur); b.disabled = false; } else pistisAttenteMaj();
+  }));
+}
 function compteurRapportHtml(d) {
   const au = compteurAutorisationM(d), ok = ['libre', 'accorde', 'leve'].includes(au.etat), clos = Boolean(d.dossier.clos_le);
-  let h = '<button class="sec" id="rapport-client"' + (ok ? '' : ' disabled') + ' title="' + e(au.message) + '">Rapport client (Word)</button>'
+  let h = '<button class="sec" id="rapport-client"' + (ok ? '' : ' disabled') + ' title="' + e(au.message) + '">Rapport client (PDF)</button>'
     // 08/12/2026 — même contrôle de sortie que le rapport client (reprise de VITIS)
-    + ' <button class="sec" id="rapport-client-en"' + (ok ? '' : ' disabled') + ' title="' + e(au.message) + '">Rapport client en anglais (Word)</button>'
-    + ' <span class="att">' + e(au.message) + '</span>';
+    + ' <button class="sec" id="rapport-client-en"' + (ok ? '' : ' disabled') + ' title="' + e(au.message) + '">Rapport client en anglais (PDF)</button>'
+    + ' <span class="att">' + e(au.message) + '</span>'
+    // 11/12/2026 : le rapport définitif porte le code PISTIS ; documents dont l'enregistrement a échoué, avec un bouton « Renvoyer »
+    + ' <span class="att" id="pistis-etat">' + (window.MarteauRapport && window.MarteauRapport.estProvisoire(d) ? '· rapport provisoire : sans code PISTIS' : '· rapport définitif : code PISTIS') + '</span>'
+    + pistisAttenteHtml();
   if (clos) return h;
   const g = (geste, lib, plein) => ' <button class="' + (plein ? 'sec' : 'cpt-g') + '" type="button" data-geste="' + geste + '">' + lib + '</button>';
   if (au.etat === 'bloque') h += g('lever-seuil', 'Lever le blocage (administrateur, sous code)');
@@ -2933,7 +2997,10 @@ async function afficherEtat(ref) {
   // repasse orange de lui-même, page ouverte, au bout des deux heures.
   h += '<div class="rang" style="margin:-4px 0 12px"><div style="flex:0 0 auto">'
     + '<button class="' + classeActu(d.dossier.derniere_actualisation) + '" id="relancer">Actualiser le dossier</button></div>'
-    + '<div style="flex:0 0 auto"><button class="sec" id="rapport-word" title="Toujours disponible ; porte la mention DOCUMENT INTERNE — NE PAS DIFFUSER">Rapport interne (Word)</button></div>'
+    + '<div style="flex:0 0 auto"><button class="sec" id="rapport-word" title="Toujours disponible ; porte la mention DOCUMENT INTERNE — NE PAS DIFFUSER">Rapport interne (PDF)</button>'
+    // 11/12/2026 (arbitrage de JFD du 11/12) : le Word devient le « document de travail », en français et en anglais
+    + ' <button class="sec" id="travail-fr" title="Même contenu que le rapport interne, en Word, pour retravailler">Document de travail (Word)</button>'
+    + ' <button class="sec" id="travail-en" title="Même contenu, en anglais, en Word">Document de travail anglais (Word)</button></div>'
     + '<div style="flex:1 1 auto" class="att"><span id="actu-age">' + texteActu(d.dossier.derniere_actualisation) + '</span><br>Réinterroge REDPAR, le BODACC et le registre, puis la filiation cadastrale et les arrêtés termites et mérule, et recalcule les dix familles. Le rapport de risques se commande à part.</div></div>';
 
   // 21/11/2026 (lot 7) — rapport CLIENT : grisé sous le seuil, accord du notaire du seuil à 99 %
@@ -3065,15 +3132,18 @@ async function afficherEtat(ref) {
   if (d.risques && d.risques.statut === 'en_cours' && d.risques.interroger && !risquesSuivi[ref]) suivreRisques(ref, d.risques, quiDem(), true);
 
   // 07/11/2026 — rapport d'audit Word, tiré de l'état qu'on vient de lire (rien n'est réinterrogé)
-  $('#rapport-word').addEventListener('click', async () => {
-    const b = $('#rapport-word'); b.disabled = true; const avant = b.textContent; b.textContent = 'Rédaction du rapport…';
-    try {
-      if (!window.MarteauRapport) throw new Error('module rapport non chargé, rechargez la page');
-      const cartes = await window.MarteauRapport.preparerCartes(d, (x) => { b.textContent = x; }, 'fr').catch((x) => ({ erreurs: [x.message] }));
-      const nom = await window.MarteauRapport.telechargerRapport(d, { interne: true, cartes, taux: compteurDossier(d).nonAnalyse ? null : compteurDossier(d).pc, groupesIncomplets: compteurParGroupe(d).lignes.filter((g) => g.incomplets.length) });
-      b.textContent = 'Rapport téléchargé ✓'; b.title = nom;
-    } catch (err) { b.textContent = avant; alert('Rapport impossible : ' + err.message); }
-    finally { b.disabled = false; setTimeout(() => { b.textContent = avant; }, 3000); }
+  // 11/12/2026 : rapport interne en PDF ; « document de travail » = le même contenu en Word (français ou anglais)
+  [['#rapport-word', 'fr', 'pdf'], ['#travail-fr', 'fr', 'word'], ['#travail-en', 'en', 'word']].forEach(([sel, lang, fmt]) => { const b = $(sel); if (!b) return;
+    b.addEventListener('click', async () => {
+      b.disabled = true; const avant = b.textContent; b.textContent = 'Rédaction…';
+      try {
+        if (!window.MarteauRapport) throw new Error('module rapport non chargé, rechargez la page');
+        const cartes = await window.MarteauRapport.preparerCartes(d, (x) => { b.textContent = x; }, lang).catch((x) => ({ erreurs: [x.message] }));
+        const r = await window.MarteauRapport.telechargerRapport(d, { interne: true, travail: fmt === 'word', lang, format: fmt === 'pdf' ? 'pdf' : 'word', cartes, taux: compteurDossier(d).nonAnalyse ? null : compteurDossier(d).pc, groupesIncomplets: compteurParGroupe(d).lignes.filter((g) => g.incomplets.length) });
+        b.textContent = 'Téléchargé ✓'; b.title = typeof r === 'string' ? r : r.nom;
+      } catch (err) { b.textContent = avant; alert('Rapport impossible : ' + err.message); }
+      finally { b.disabled = false; setTimeout(() => { b.textContent = avant; }, 3000); }
+    });
   });
   // 21/11/2026 (lot 7) — rapport client et gestes de la ligne (levée du blocage, accord du notaire, seuil)
   [['#rapport-client', 'fr'], ['#rapport-client-en', 'en']].forEach(([sel, lang]) => { const bc = $(sel);
@@ -3084,12 +3154,16 @@ async function afficherEtat(ref) {
         if (!window.MarteauRapport) throw new Error('module rapport non chargé, rechargez la page');
         const cc = compteurDossier(d);
         const cartes = await window.MarteauRapport.preparerCartes(d, (x) => { bc.textContent = x; }, lang).catch((x) => ({ erreurs: [x.message] }));
-        const nom = await window.MarteauRapport.telechargerRapport(d, { client: true, lang, cartes, taux: cc.nonAnalyse ? null : cc.pc, groupesIncomplets: compteurParGroupe(d, cc).lignes.filter((g) => g.incomplets.length) });
-        bc.textContent = 'Rapport téléchargé ✓'; bc.title = nom;
+        const r = await window.MarteauRapport.telechargerRapport(d, { client: true, lang, format: 'pdf', cartes, taux: cc.nonAnalyse ? null : cc.pc, groupesIncomplets: compteurParGroupe(d, cc).lignes.filter((g) => g.incomplets.length),
+          enregistrer: (corps) => pistisEnregistrer(ref, Object.assign({ qui: quiDem() }, corps)) });
+        bc.textContent = 'Rapport téléchargé ✓'; bc.title = r.nom;
+        if (r.enregistrement && !r.enregistrement.ok) alert('Le rapport est téléchargé, mais son enregistrement sur PISTIS a échoué (' + r.enregistrement.erreur + '). Nouvelles tentatives à 1, 5 et 30 minutes tant que la page reste ouverte ; sinon, bouton « Renvoyer » sous le rapport client.');
+        pistisAttenteMaj();
       } catch (err) { bc.textContent = avant; alert('Rapport impossible : ' + err.message); }
       finally { bc.disabled = false; setTimeout(() => { bc.textContent = avant; }, 3000); }
     });
   });
+  pistisAttenteBrancher();
   {
     document.querySelectorAll('#sec-rapport-client button[data-geste]').forEach((b) => b.addEventListener('click', async () => {
       b.disabled = true;
