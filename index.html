@@ -1986,7 +1986,33 @@ function afficher(p) {
     const NOSCO = 'https://nosco-wheat.vercel.app/', ret = encodeURIComponent(location.origin + location.pathname), sir = String(p.societe.siren || '');
     $('#parties-acte').innerHTML = '<b>Parties à l’acte</b>'
       + (/^\d{9}$/.test(sir) ? '<a target="_blank" rel="noopener" href="' + NOSCO + '?siren=' + sir + '&outil=marteau&retour=' + ret + '">Connaissance du client (NOSCO)</a>' : '')
-      + '<a class="sec" target="_blank" rel="noopener" href="' + NOSCO + '?volet=personne&outil=marteau&retour=' + ret + '">Vérifier une personne physique</a>';
+      + '<a class="sec" target="_blank" rel="noopener" href="' + NOSCO + '?volet=personne&outil=marteau&retour=' + ret + '">Vérifier une personne physique</a>'
+      + (/^\d{9}$/.test(sir) ? '<button type="button" class="sec" id="nosco-ici">Afficher NOSCO ici</button><span id="nosco-voyant" style="display:inline-flex;align-items:center;gap:8px;font-size:13px"></span><div id="nosco-cadre" style="flex:1 1 100%"></div>' : '');
+    /* 13/12/2026 (arbitrages vocaux de JFD du 13/12, comme VITIS et FUSION) : MARTEAU LIT dans NOSCO l'état des vérifications
+       de la société auditée : VOYANT (vert : tout est vérifié ; orange : des vérifications restent ; rouge : correspondance
+       au registre des gels à lever) et, à la demande, NOSCO affiché ici même. Source unique : NOSCO ; rien n'est gardé dans MARTEAU. */
+    if (/^\d{9}$/.test(sir)) {
+      const VOY = { vert: '#2E7D4F', orange: '#B8650F', rouge: '#A01040' };
+      const lire = async () => {
+        const z = $('#nosco-voyant'); if (!z) return;
+        if (!z.textContent) z.textContent = 'Lecture de l’état dans NOSCO…';
+        try {
+          const r = await accesAppel(NOSCO + 'api/nosco?siren=' + sir + '&etat=1'); const d = await r.json().catch(() => ({}));
+          if (!r.ok || !d.etat) throw new Error(d.erreur || ('NOSCO a répondu ' + r.status));
+          z.innerHTML = '<span role="img" aria-label="voyant ' + e(d.etat.voyant) + '" style="display:inline-block;width:12px;height:12px;border-radius:50%;flex:none;background:' + (VOY[d.etat.voyant] || VOY.orange) + '"></span><span>' + e(d.etat.motif) + ' (' + d.etat.faites + ' sur ' + d.etat.total + ')</span>';
+        } catch (x) { z.textContent = 'État des vérifications illisible pour l’instant : ' + String(x.message || x).slice(0, 140); }
+      };
+      lire();
+      $('#nosco-ici').addEventListener('click', (ev) => {
+        const c = $('#nosco-cadre'), ouvert = !!c.firstChild;
+        if (ouvert) { c.textContent = ''; ev.currentTarget.textContent = 'Afficher NOSCO ici'; lire(); return; }
+        const j = typeof accesJeton === 'function' ? accesJeton() : '';
+        c.innerHTML = '<iframe title="NOSCO — connaissance du client" style="width:100%;height:min(82vh,1100px);border:1px solid var(--bord);border-radius:10px;background:#fff;margin-top:6px" src="' + NOSCO + '?siren=' + sir + '&outil=marteau' + (j ? '#acces=' + encodeURIComponent(j) : '') + '"></iframe>';
+        ev.currentTarget.textContent = 'Replier NOSCO';
+      });
+      if (!window.NOSCO_FOCUS) { window.NOSCO_FOCUS = true; window.addEventListener('focus', () => { if (document.getElementById('nosco-voyant')) window.NOSCO_LIRE && window.NOSCO_LIRE(); }); }
+      window.NOSCO_LIRE = lire;
+    }
   }
 
   let av = '';
