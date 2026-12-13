@@ -2581,7 +2581,8 @@ function chargerGroupes() {
   return groupesPrete;
 }
 const normeRef = (c) => String(c == null ? '' : c).replace(/\s+/g, '').toUpperCase();
-const groupesEnCours = new Set(), groupesRelecture = new Set();   // pas deux synchronisations à la fois ; pas de nouvelle synchronisation sur la relecture qui la suit
+const groupesEnCours = new Set(), groupesRelecture = new Set();
+const kycEnCours = new Set(), kycRelecture = new Set();   // 13/12/2026 : réserve « Connaissance du client » (voyant NOSCO)   // pas deux synchronisations à la fois ; pas de nouvelle synchronisation sur la relecture qui la suit
 async function synchroniserGroupes(ref, qui) {
   const appel = async (corps) => {
     const r = await accesAppel(DOSSIER, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ action: 'groupes', dossier: ref }, corps)) });
@@ -2906,6 +2907,19 @@ async function courrielAssistante(ref) {
   telechargerEml(doss.reference + ' - tâches assistante', emlTexte(a, '', 'MARTEAU — ' + doss.reference + ' — ' + soc + ' — tâches (' + ouvertes.length + ')', htmlMessage(corps, signe), jointes));
 }
 
+// 13/12/2026 — sous la réserve « Connaissance du client » : dernier état lu dans NOSCO et lien vers NOSCO.
+function kycDetail(x, dos) {
+  const t = x.detail || {}, VOY = { vert: '#2E7D4F', orange: '#B8650F', rouge: '#A01040' };
+  const sir = String((dos && dos.siren) || '');
+  return '<div style="font-size:12px;margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">'
+    + (t.voyant ? '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:' + (VOY[t.voyant] || '#8A8F98') + '"></span>' : '')
+    + '<span>' + e(t.motif || (x.levee_le ? '' : 'État NOSCO non encore lu')) + (t.total != null ? ' (' + e(t.faites) + ' sur ' + e(t.total) + ')' : '')
+    + (t.lu_le ? ' — lu le ' + new Date(t.lu_le).toLocaleString('fr-FR') : '') + '</span>'
+    + (/^\d{9}$/.test(sir) ? '<a target="_blank" rel="noopener" href="https://nosco-wheat.vercel.app/?siren=' + sir + '&outil=marteau&retour=' + encodeURIComponent(location.origin + location.pathname) + '">Ouvrir NOSCO</a>' : '')
+    + (!x.levee_le ? '<span class="att">Se ferme d’elle-même au voyant vert ; sinon levée par l’associé, sous code, motif obligatoire.</span>' : '')
+    + '</div>';
+}
+
 async function afficherEtat(ref) {
   montrerEcran('dossier', ref);
   $('#titre-dossier').textContent = 'Dossier ' + ref;
@@ -2923,6 +2937,15 @@ async function afficherEtat(ref) {
     synchroniserGroupes(ref, quiG).then((r) => {
       if (r && r.changements && DERNIER_ETAT && DERNIER_ETAT.dossier.reference === ref) { groupesRelecture.add(ref); afficherEtat(ref); }
     }).catch((err) => console.warn('[MARTEAU] groupes :', err.message)).finally(() => groupesEnCours.delete(ref));
+  }
+  // 13/12/2026 (arbitrage de JFD) — réserve « Connaissance du client » : le serveur relit le voyant NOSCO à chaque
+  // affichage, ouvre ou ferme la réserve, puis la page se relit si quelque chose a changé (une seule fois).
+  if (!d.dossier.clos_le && !kycEnCours.has(ref) && !kycRelecture.delete(ref)) {
+    kycEnCours.add(ref);
+    const quiK = ((($('#collab') || {}).value || ($('#assoc') || {}).value || 'MARTEAU') + '').trim().toUpperCase();
+    posterDossier('kyc', { dossier: ref, qui: quiK }).then((k) => {
+      if (k && k.change && DERNIER_ETAT && DERNIER_ETAT.dossier.reference === ref) { kycRelecture.add(ref); afficherEtat(ref); }
+    }).catch((err) => console.warn('[MARTEAU] connaissance du client :', err.message)).finally(() => kycEnCours.delete(ref));
   }
 
   // Les jauges du haut de page prennent les valeurs réelles.
@@ -3052,7 +3075,8 @@ async function afficherEtat(ref) {
     + '<table><thead><tr><th></th><th>Réserve</th><th>Ouverte le</th><th>Levée</th></tr></thead><tbody>'
     + d.reserves.map((x) => '<tr' + (x.levee_le ? ' class="off"' : '') + '>'
       + '<td><span class="past ' + (x.levee_le ? 'p-canard' : 'p-orange') + '"></span></td>'
-      + '<td>' + e(x.libelle) + (x.levee_sous_code ? ' <span class="att">(sous code)</span>' : '') + '</td>'
+      + '<td>' + e(x.libelle) + (x.levee_sous_code ? ' <span class="att">(sous code)</span>' : '')
+        + (x.code === 'connaissance_client' ? kycDetail(x, d.dossier) : '') + '</td>'
       + '<td>' + new Date(x.ouverte_le).toLocaleDateString('fr-FR') + '</td>'
       + '<td>' + (x.levee_le ? e(x.levee_par) + ' — ' + e(x.motif_levee)
           : '<button class="sec lever" data-code="' + e(x.code) + '" data-souscode="' + (x.levee_sous_code ? '1' : '') + '">Lever</button>') + '</td></tr>').join('')
