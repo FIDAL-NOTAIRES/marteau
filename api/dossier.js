@@ -34,6 +34,7 @@
 //     saisir    { dossier, pieces[], qui }
 //     histo     { dossier, etape: 'references' | 'enregistrer', resultats?, situation?, qui? }
 //     groupes   { dossier, etape: 'lire' | 'enregistrer', groupes?, version?, qui? }   (08/12/2026)
+//     kyc       { dossier, qui? }   (13/12/2026 : réserve « Connaissance du client » alignée sur le voyant NOSCO)
 //
 // COMPATIBILITÉ : un POST sans `action` mais avec `siren` vaut `ouvrir`,
 // et les GET de lecture sont inchangés. La façade existante continue donc
@@ -593,15 +594,106 @@ export default async function handler(req, res) {
       case 'risques':  return await risques(res, corps);
       case 'groupes':  return await groupesDossier(res, corps);
       case 'pistis':   return await pistis(res, corps);
+      case 'kyc':      return await kyc(req, res, corps);
       default:
         return res.status(400).json({
-          erreur: 'action attendue : ouvrir | modifier | lister | lire | lever | preparer | marquer | saisir | histo | risques | groupes | pistis',
+          erreur: 'action attendue : ouvrir | modifier | lister | lire | lever | preparer | marquer | saisir | histo | risques | groupes | pistis | kyc',
         });
     }
   } catch (e) {
     console.error('[MARTEAU] dossier', e);
     return res.status(500).json({ erreur: e.message });
   }
+}
+
+// =====================================================================
+// kyc — 13/12/2026 (arbitrage de JFD, PC, 1 h 12) : réserve « Connaissance du client »
+// =====================================================================
+//
+// La réserve est OUVERTE tant que le voyant NOSCO de la société auditée n'est pas VERT (orange, rouge, ou état
+// illisible) ; elle se FERME D'ELLE-MÊME quand le voyant passe au vert (levée imputée à « NOSCO », journalisée) ;
+// l'associé peut la lever SOUS SON CODE avec un MOTIF OBLIGATOIRE (action lever ordinaire, réserve sous code).
+// Le rapport restant provisoire tant qu'une réserve est ouverte, c'est elle qui conditionne le définitif.
+//
+// NOSCO est lu ICI, de serveur à serveur, avec la connexion CARNET de la personne (en-tête X-Carnet-Jeton reçu
+// par MARTEAU, que NOSCO vérifie lui-même) : la page ne peut donc pas déclarer elle-même un voyant vert.
+//
+// CHOIX DE CLAUDE (à signaler) : une levée faite par l'associé VAUT pour le dossier — la réserve n'est pas rouverte
+// ensuite si le voyant change ; seule une fermeture automatique (voyant vert) est suivie d'une réouverture si le
+// voyant cesse d'être vert (pièce périmée, nouveau criblage). Un dossier clos n'est jamais touché.
+const NOSCO_API = 'https://nosco-wheat.vercel.app/api/nosco';
+const KYC_CODE = 'connaissance_client';
+const KYC_LIBELLE = 'Connaissance du client — vérifications NOSCO non terminées (voyant non vert)';
+const KYC_AUTO = 'NOSCO';
+
+async function lireNosco(req, siren) {
+  const h = { 'X-Fidal-Outil': 'marteau' };
+  const jeton = String((req.headers && req.headers['x-carnet-jeton']) || '');
+  if (jeton) h['X-Carnet-Jeton'] = jeton;
+  if (process.env.RBE_JETON) h['X-Fidal-Jeton'] = process.env.RBE_JETON;
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 40000);
+  try {
+    const r = await fetch(NOSCO_API + '?siren=' + encodeURIComponent(siren) + '&etat=1', { headers: h, signal: ctl.signal });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.etat) throw new Error(d.erreur || ('NOSCO a répondu ' + r.status));
+    return d.etat;
+  } finally { clearTimeout(t); }
+}
+
+async function kyc(req, res, corps) {
+  const ref = String(corps.dossier ?? '').trim();
+  if (!ref) return res.status(400).json({ erreur: 'dossier requis' });
+  const sql = db();
+  const [d] = await sql`SELECT id, reference, siren_tete, clos_le FROM marteau_dossier WHERE reference = ${ref}`;
+  if (!d) return res.status(404).json({ erreur: `dossier ${ref} inconnu` });
+  if (d.clos_le) return res.status(200).json({ dossier: d.reference, fige: true, change: null });
+
+  let etat = null, cause = null;
+  if (!estSiren(d.siren_tete)) cause = 'SIREN de la société auditée illisible';
+  else { try { etat = await lireNosco(req, d.siren_tete); } catch (e) { cause = e.name === 'AbortError' ? 'NOSCO ne répond pas' : String(e.message || e).slice(0, 200); } }
+  const voyant = etat ? String(etat.voyant || 'orange') : 'illisible';
+  const vert = voyant === 'vert';
+  const detail = {
+    voyant, motif: etat ? String(etat.motif || '').slice(0, 300) : ('état NOSCO illisible : ' + cause),
+    faites: etat ? etat.faites ?? null : null, total: etat ? etat.total ?? null : null,
+    lu_le: new Date().toISOString(),
+  };
+
+  const [ouverte] = await sql`
+    SELECT id, detail FROM marteau_reserve
+     WHERE dossier_id = ${d.id} AND code = ${KYC_CODE} AND levee_le IS NULL LIMIT 1`;
+  const [derniere] = await sql`
+    SELECT levee_par FROM marteau_reserve
+     WHERE dossier_id = ${d.id} AND code = ${KYC_CODE} AND levee_le IS NOT NULL
+     ORDER BY levee_le DESC LIMIT 1`;
+  const qui = majuscule(corps.qui || 'MARTEAU');
+  let change = null;
+
+  if (ouverte && vert) {
+    const motif = 'Voyant NOSCO vert : vérifications de connaissance du client terminées' + (etat.total != null ? ' (' + etat.faites + ' sur ' + etat.total + ')' : '');
+    await sql`
+      UPDATE marteau_reserve SET levee_le = now(), levee_par = ${KYC_AUTO}, motif_levee = ${motif},
+             detail = ${JSON.stringify(detail)}::jsonb
+       WHERE id = ${ouverte.id} AND levee_le IS NULL`;
+    await journaliser(d.id, KYC_AUTO, 'réserve levée', { reserve: KYC_CODE, libelle: KYC_LIBELLE, motif, automatique: true });
+    change = 'levee';
+  } else if (ouverte) {
+    // Toujours ouverte : seul l'état lu est mis à jour (affiché sous la réserve), sans ligne de journal.
+    const avant = (ouverte.detail && ouverte.detail.voyant) || null;
+    await sql`UPDATE marteau_reserve SET detail = ${JSON.stringify(detail)}::jsonb WHERE id = ${ouverte.id}`;
+    if (avant !== voyant) change = 'etat';
+  } else if (!vert && (!derniere || derniere.levee_par === KYC_AUTO)) {
+    const ins = await sql`
+      INSERT INTO marteau_reserve (dossier_id, code, libelle, detail, levee_sous_code)
+      VALUES (${d.id}, ${KYC_CODE}, ${KYC_LIBELLE}, ${JSON.stringify(detail)}::jsonb, true)
+      ON CONFLICT DO NOTHING RETURNING id`;
+    if (ins.length) {
+      await journaliser(d.id, qui, 'réserve ouverte', { reserve: KYC_CODE, libelle: KYC_LIBELLE, voyant, motif: detail.motif, reouverture: !!derniere });
+      change = 'ouverte';
+    }
+  }
+  return res.status(200).json({ dossier: d.reference, voyant, motif: detail.motif, change,
+    levee_par_associe: !!(derniere && derniere.levee_par !== KYC_AUTO) && !ouverte });
 }
 
 // =====================================================================
@@ -712,6 +804,13 @@ async function ouvrir(res, corps) {
     INSERT INTO marteau_reserve (dossier_id, code, libelle, levee_sous_code)
     VALUES (${d.id}, 'validation_associe',
             'Validation par le notaire associé en charge du dossier', true)
+  `;
+  // 13/12/2026 (arbitrage de JFD) : réserve « Connaissance du client » ouverte d'office, comme la validation de
+  // l'associé ; elle se ferme d'elle-même quand le voyant NOSCO passe au vert (action kyc, à chaque affichage).
+  await sql`
+    INSERT INTO marteau_reserve (dossier_id, code, libelle, detail, levee_sous_code)
+    VALUES (${d.id}, ${KYC_CODE}, ${KYC_LIBELLE}, ${JSON.stringify({ voyant: 'non lu' })}::jsonb, true)
+    ON CONFLICT DO NOTHING
   `;
 
   await journaliser(d.id, auteur, 'dossier ouvert', {
