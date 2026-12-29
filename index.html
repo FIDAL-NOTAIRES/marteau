@@ -2854,7 +2854,7 @@ async function signataire(doss) {
 const b64 = (t) => { const o = new TextEncoder().encode(t); let b = ''; for (let i = 0; i < o.length; i += 0x8000) b += String.fromCharCode.apply(null, o.subarray(i, i + 0x8000)); return btoa(b); };
 const plie = (x) => x.replace(/.{1,76}/g, '$&\r\n');
 function htmlMessage(corps, signe) {
-  return '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body style="font-family:\'Segoe UI\',sans-serif;font-size:10pt;color:#0F2238">' + corps + signatureHtml(signe) + '</body></html>';
+  return '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body style="font-family:\'Segoe UI\',sans-serif;font-size:10pt;color:#000000">' + corps + signatureHtml(signe) + '</body></html>';
 }
 function texteEnHtml(t) {   // le texte rédigé par MARTEAU : paragraphes séparés par une ligne vide
   return String(t || '').split(/\n\s*\n/).map((b) => '<p style="margin:0 0 10pt">' + e(b).replace(/\n/g, '<br>') + '</p>').join('');
