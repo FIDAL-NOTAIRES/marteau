@@ -827,7 +827,7 @@ accesVerifier();
     urba_a_solliciter: "The check of planning permits is in progress; the municipality is to be contacted.",
     urba_canard: "The planning permits have been confirmed by the municipality. The existing buildings are covered and the observed use is consistent with the authorised purpose.",
     urba_sitadel: "A permit appears in the Sitadel database — {precision} — without confirmation from the municipality; its link to the plot, made by geographical matching, remains to be checked.",
-    urba_releve: "The following permits appear in the Sitadel database of planning permits granted since 2013, consulted on {date}: {detail}. For each, the declaration of completion and the certificate of conformity of the works are requested from the client and the municipality.",
+    urba_releve: "The following permits appear in the Sitadel database of planning permits granted since 2013, consulted on {date}: {detail}. For each, the declaration of completion and the certificate of conformity of the works are requested from the client and the municipality; for a permit granted more than fifteen years ago, they are noted for information and are not requested as a priority.",
     urba_aucune: "No planning permit appears in the Sitadel database since 2013 for the plots of the property ({perimetre}), consulted on {date}. Earlier permits and those not recorded in this database remain to be obtained from the municipality.",
     urba_sans_autorisation: "Buildings are present without any permit found in the Sitadel database — {detail}. Earlier permits are requested from the municipality.",
     urba_emprise_ecart: "The built footprint recorded by the IGN exceeds that of the cadastral map by more than 5% — {detail}. A building or extension not declared to the cadastre is possible and should be compared with the planning permits.",
@@ -1520,6 +1520,34 @@ accesVerifier();
         corps.push(p(L('Aucun constat n’a encore pu être établi pour cette famille.', 'No finding has yet been made for this family.'), { italics: true, color: COUL.gris }));
       }
       (f.voyants || []).forEach((v) => corps.push(p([pastille(v.couleur), t(voyLib(v) + ' — ', { bold: true }), t(voyTexte(v))], { indent: { left: 200 } })));
+      // 29/12/2026 (JFD, vocal) — famille 6 : rappel des délais en TABLEAU (qui peut agir, délai, point de départ, texte), repris de TRAVAUX,
+      // sans aucune date d'échéance calculée, puis la phrase qui explique le seuil de quinze ans, À TITRE INDICATIF.
+      if (Number(f.numero) === 6 && (f.voyants || []).length) {
+        const LD = [2700, 2900, 1800, 2238], oD = { size: 17, brut: true };
+        corps.push(p([t(L('Information sur les délais de prescription', 'Information on limitation periods'), { bold: true, size: 19, color: COUL.nuit, brut: true })], { before: 200, after: 80, keepNext: true }));
+        corps.push(tableau(LD, [
+          [L('Le juge pénal — travaux exécutés sans autorisation ou en méconnaissance de l’autorisation', 'The criminal court — works carried out without authorisation or in breach of the authorisation'),
+            L('6 ans', '6 years'), L('L’achèvement des travaux', 'Completion of the works'),
+            L('Art. L. 480-4 C. urb. ; art. 8 C. proc. pén.', 'Art. L. 480-4 of the Planning Code; art. 8 of the Code of Criminal Procedure')],
+          [L('La mairie, saisie d’une nouvelle demande d’autorisation', 'The town hall, when dealing with a new application'),
+            L('10 ans — passé ce délai, le refus ne peut plus être fondé sur l’irrégularité initiale, sauf exceptions (voir sous le tableau)', '10 years — after that, a refusal can no longer be based on the initial irregularity, subject to exceptions (see below the table)'),
+            L('L’achèvement de la construction', 'Completion of the building'), L('Art. L. 421-9 C. urb.', 'Art. L. 421-9 of the Planning Code')],
+          [L('La mairie, pour contester la conformité des travaux', 'The town hall, to challenge the compliance of the works'),
+            L('3 mois, portés à 5 mois lorsqu’un récolement est obligatoire', '3 months, extended to 5 months where an on-site inspection is mandatory'),
+            L('La réception de la déclaration d’achèvement (DAACT) en mairie', 'Receipt of the completion statement (DAACT) by the town hall'),
+            L('Art. R. 462-6 et R. 462-7 C. urb.', 'Art. R. 462-6 and R. 462-7 of the Planning Code')],
+          [L('L’administration fiscale — déclaration à souscrire par le propriétaire', 'The tax authorities — return to be filed by the owner'),
+            L('90 jours', '90 days'), L('La réalisation définitive des travaux', 'Final completion of the works'),
+            L('Art. 1406 CGI — police distincte de l’urbanisme', 'Art. 1406 of the General Tax Code — a regime separate from planning law')],
+        ].map((l) => l.map((x, i) => cellule(x, LD[i], oD))), [L('Qui peut agir', 'Who may act'), L('Délai', 'Time limit'), L('Point de départ', 'Runs from'), L('Texte', 'Legal basis')]));
+        [
+          L('Exceptions à la règle des dix ans (art. L. 421-9 C. urb.), notamment : aucun permis obtenu alors qu’il était requis (5°), domaine public (4°), zones exposées d’un plan de prévention des risques naturels (6°). Les travaux excédant un permis obtenu bénéficient de la prescription, mais restent pénalement punissables dans le délai de 6 ans.',
+            'Exceptions to the ten-year rule (art. L. 421-9 of the Planning Code), in particular: no permit obtained although one was required (5°), public domain (4°), exposed zones of a natural-risk prevention plan (6°). Works exceeding a permit that was obtained benefit from the limitation, but remain punishable under criminal law within the 6-year period.'),
+          L('À titre indicatif, le seuil de quinze ans correspond au délai de dix ans à compter de l’achèvement, augmenté de la durée de validité maximale d’un permis, soit cinq ans. Ce seuil ne vaut pas garantie : au-delà, les autorisations restent mentionnées pour information, sous réserve des situations particulières prévues par les textes.',
+            'For guidance only, the fifteen-year threshold corresponds to the ten-year period running from completion, plus the maximum period of validity of a permit, i.e. five years. This threshold is not a guarantee: beyond it, authorisations are still mentioned for information, subject to the particular situations provided for by the legislation.'),
+          L('Ce tableau rappelle des délais ; il ne calcule aucune date d’échéance.', 'This table sets out time limits; it does not calculate any expiry date.'),
+        ].forEach((x, k) => corps.push(p([t(x, { size: 17, color: '4A5562', brut: true })], { before: k ? 0 : 100, after: 60 })));
+      }
       // 08/12/2026 — cartes de la famille (arbitrages de JFD : une carte par famille, cadrage par commune, section ou secteur, plafond 10)
       const CT = options.cartes || {};
       if (ImageRun) ((CT.parFamille || {})[f.numero] || []).forEach((x) => {
