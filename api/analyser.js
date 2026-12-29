@@ -359,6 +359,12 @@ export default async function handler(req, res) {
       const TYPE = { PC: 'permis de construire', DP: 'déclaration préalable', PA: "permis d'aménager", PD: 'permis de démolir' };
       const ilYaDixAns = new Date(); ilYaDixAns.setFullYear(ilYaDixAns.getFullYear() - 10);
       const dixAns = ilYaDixAns.toISOString().slice(0, 10);
+      // 29/12/2026 (JFD, vocal) : MARTEAU aligné sur le seuil de quinze ans de TRAVAUX — au-delà, l'achèvement non
+      // déclaré est une simple information (pièce non réclamée en priorité). Remplace « quel que soit l'âge du permis ».
+      // Sitadel ne remontant qu'à 2013, la mention ne paraîtra qu'à partir de 2028 (ou avec une source plus ancienne).
+      const SEUIL_ANCIEN_ANS = 15;
+      const ilYaQuinzeAns = new Date(); ilYaQuinzeAns.setFullYear(ilYaQuinzeAns.getFullYear() - SEUIL_ANCIEN_ANS);
+      const quinzeAns = ilYaQuinzeAns.toISOString().slice(0, 10);
       if (!parcTravaux.length) {
         poser('assurance_non_verifie', { raison: "aucune parcelle au nom de la société n'est encore connue" });
       } else if (!tr || !tr.parcelles) {
@@ -381,7 +387,8 @@ export default async function handler(req, res) {
               const quoi = [a.nature, a.famille && a.famille !== 'logements' && a.famille !== 'locaux' ? null : a.famille].filter(Boolean);
               if (quoi.length) s2 += ' (' + quoi.join(', ') + ')';
               if (a.autorise_le) s2 += ', délivré le ' + dFr(a.autorise_le);
-              s2 += a.achevement_declare ? ', achèvement déclaré le ' + dFr(a.achevement_declare) : ', achèvement non déclaré à la base';
+              s2 += a.achevement_declare ? ', achèvement déclaré le ' + dFr(a.achevement_declare)
+                : (a.autorise_le && a.autorise_le < quinzeAns ? ', achèvement non déclaré à la base (autorisation de plus de quinze ans : pour information, pièce non réclamée en priorité)' : ', achèvement non déclaré à la base');
               return s2;
             }).join(' ; ') + (autor.length > 6 ? ` ; et ${autor.length - 6} autre(s)` : ''));
             if (autor.some((a) => a.autorise_le && a.autorise_le >= dixAns)) recente = true;
