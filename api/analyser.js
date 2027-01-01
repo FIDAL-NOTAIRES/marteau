@@ -304,6 +304,8 @@ export default async function handler(req, res) {
         };
         const supTexte = (s) => (LIB_SUP[s.categorie] ? `${s.categorie} (${LIB_SUP[s.categorie]})` : (s.categorie || s.libelle || 'servitude'));
         const morceaux = [], zacs = [], echecs = [];
+        // 01/01/2027 — points de vigilance rendus par le relevé d'urbanisme (champ `vigilance`)
+        const vigOrange = [], vigJaune = [];
         for (const x of lesParcelles) {
           const u = ur.parcelles[x.code_parcelle];
           const nom = libP(x.code_parcelle, x.commune_nom);
@@ -324,6 +326,11 @@ export default async function handler(req, res) {
           if ((u.zac || []).length) { t += ' ; périmètre de zone d\'aménagement concerté : ' + u.zac.join(', '); zacs.push(nom); }
           if (u.partiel) t += ' (certaines couches n\'ont pas répondu, relevé partiel)';
           morceaux.push(t);
+          for (const v of (Array.isArray(u.vigilance) ? u.vigilance : [])) {
+            const lib = nom + ' — ' + String(v.titre || '').toLowerCase() + (v.source && String(v.source).toLowerCase() !== String(v.titre || '').toLowerCase() ? ' (' + v.source + ')' : '');
+            if (v.n === 'o' && ['er', 'ebc', 'pprt'].includes(v.cle)) vigOrange.push(lib);
+            else if (v.n === 'j' && ['za', 'zn', 'cc'].includes(v.cle)) vigJaune.push(lib);
+          }
         }
         if (!morceaux.length) {
           poser('zone_non_verifie', { raison: "aucune parcelle n'a pu être interrogée sur le Géoportail de l'urbanisme (" + echecs.slice(0, 5).join(' ; ') + ')' });
@@ -334,6 +341,62 @@ export default async function handler(req, res) {
           if (reste > 0) detail += ` ; relevé limité aux ${lesParcelles.length} premières parcelles, ${reste} restant à examiner`;
           poser('zone_urbanisme', { date: aujourdhui(), detail });
           if (zacs.length) poser('zone_cahier');
+          const courtV = (l) => l.slice(0, 8).join(' ; ') + (l.length > 8 ? ` ; et ${l.length - 8} autre(s)` : '');
+          if (vigOrange.length) poser('zone_vigilance', { detail: courtV(vigOrange) });
+          if (vigJaune.length) poser('zone_vigilance_info', { detail: courtV(vigJaune) });
+        }
+      }
+    }
+    // 01/01/2027 (JFD, piste 3) — DÉBROUSSAILLEMENT et BRUIT DES AÉROPORTS, lus parcelle par
+    // parcelle par la porte /api/parcelle (famille 8, orange). Trois états : en totalité, en
+    // partie (part de surface, indicative), hors périmètre. Porte muette : jaune, on le dit.
+    {
+      const PARCELLE_MAX = 8;
+      const pcl = await sql`
+        SELECT code_parcelle, commune_nom FROM marteau_parcelle
+         WHERE dossier_id = ${d.id} AND en_perimetre AND siren_proprietaire = ${d.siren_tete}
+         ORDER BY commune_nom, code_parcelle LIMIT ${PARCELLE_MAX}::int
+      `;
+      if (pcl.length) {
+        let xp = null;
+        try {
+          const ctl = new AbortController();
+          const minuterie = setTimeout(() => ctl.abort(), 20000);
+          const r = await fetch(XYLO + '/api/parcelle', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ parcelles: pcl.map((x) => x.code_parcelle) }),
+            signal: ctl.signal,
+          });
+          clearTimeout(minuterie);
+          if (r.ok) xp = await r.json();
+        } catch (e) { console.error('[MARTEAU] XYLO (parcelles) injoignable :', e.message); }
+        const nomP = (code, nom) => {
+          const lib = String(code).replace(/^[0-9AB]\d{4}\d{3}/, '')
+            .replace(/^([A-Z0-9]{2})0*(\d+)$/, (x, sec, num) => `${sec.replace(/^0(?=[A-Z])/, '')} ${num}`).trim();
+          return (nom ? nom + ' ' : '') + lib;
+        };
+        const partTxt = (o) => (o.etat === 'totalite' ? 'en totalité'
+          : o.etat === 'partie' ? `en partie, environ ${o.part} % de la surface`
+          : o.etat === 'limite' ? 'en limite, moins de 1 % de la surface' : 'part non mesurée');
+        if (!xp || !xp.parcelles) {
+          poser('env_parcelle_non_verifie', { precision: "la source n'a pas répondu, actualiser le dossier" });
+        } else {
+          const old = [], peb = [], muet = [];
+          for (const x of pcl) {
+            const s = xp.parcelles[x.code_parcelle], nom = nomP(x.code_parcelle, x.commune_nom);
+            if (!s || s.statut !== 'ok') { muet.push(nom); continue; }
+            if (s.debroussaillement === null || s.bruit === null) muet.push(nom);
+            const o = s.debroussaillement;
+            if (o && o.concerne) old.push(nom + ' (' + partTxt(o) + (o.zonage_approuve_le ? ', zonage approuvé le ' + o.zonage_approuve_le : '') + ')');
+            const parAero = {};
+            for (const z of (s.bruit || [])) (parAero[(z.aerodrome || 'aérodrome') + (z.plan_du ? ', plan du ' + new Date(z.plan_du).toLocaleDateString('fr-FR') : '')] ||= []).push('zone ' + (z.zone || '?') + ' ' + partTxt(z));
+            for (const [a, zs] of Object.entries(parAero)) peb.push(nom + ' (' + a + ' : ' + zs.join(' ; ') + ')');
+          }
+          const courtP = (l) => l.slice(0, 8).join(' ; ') + (l.length > 8 ? ` ; et ${l.length - 8} autre(s)` : '');
+          if (old.length) poser('env_debroussaillement', { precision: courtP(old) });
+          if (peb.length) poser('env_bruit', { precision: courtP(peb) });
+          if (muet.length) poser('env_parcelle_non_verifie', { precision: 'parcelle(s) non relevée(s) : ' + courtP(muet) });
         }
       }
     }
