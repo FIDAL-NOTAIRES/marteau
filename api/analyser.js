@@ -1,9 +1,11 @@
 // MARTEAU — POST /api/analyser
 //
 // Calcule les voyants des dix familles à partir de ce que la base SAIT
-// du dossier — rien d'autre. Aucun appel externe ici : la collecte
-// alimente, l'analyse lit. Si une source manque, le voyant le dit, avec
-// la raison (règle du 04/09/2026 : jamais un simple « rien relevé »).
+// du dossier, et de quatre relevés faits EN DIRECT à chaque analyse
+// (urbanisme, autorisations, arrêtés par commune, débroussaillement et
+// bruit par parcelle), lancés ensemble et bornés chacun par son délai.
+// Si une source manque, le voyant le dit, avec la raison (règle du
+// 04/09/2026 : jamais un simple « rien relevé »).
 //
 // Les voyants sont RECALCULABLES : on efface ceux du dossier et on les
 // repose. Ce n'est pas la piste d'audit — elle, elle ne s'efface pas, et
@@ -58,6 +60,7 @@ const URBA = process.env.URBA_BASE || 'https://urba-lemon.vercel.app';
 const URBA_MAX = 40;   // même plafond que la porte d'URBA
 const TRAVAUX = process.env.TRAVAUX_BASE || 'https://travaux-two.vercel.app';
 const TRAVAUX_MAX = 20; // même plafond que la porte de TRAVAUX
+const PARCELLE_MAX = 8;  // même plafond que la porte /api/parcelle de XYLO
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ erreur: 'POST attendu' });
@@ -247,6 +250,46 @@ export default async function handler(req, res) {
         return r.ok ? await r.json() : null;
       } catch (e) { console.error('[MARTEAU] TRAVAUX injoignable :', e.message); return null; }
     })();
+    // 02/01/2027 (JFD, pistes 1 à 3) — LES QUATRE SOURCES PARTENT ENSEMBLE. Avant, le relevé d'urbanisme (45 s),
+    // le relevé par parcelle (20 s) et les arrêtés par commune (8 s) se suivaient : 73 s au pire pour une fonction
+    // bornée à 60 s, donc une analyse entière perdue un jour de lenteur. Chaque appel garde son propre délai, ne
+    // lève jamais et rend null s'il n'aboutit pas ; la durée totale est celle du plus lent (45 s).
+    const appelSource = (nom, adresse, corps, ms) => (async () => {
+      const ctl = new AbortController();
+      const minuterie = setTimeout(() => ctl.abort(), ms);
+      try {
+        const r = await fetch(adresse, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(corps),
+          signal: ctl.signal,
+        });
+        return r.ok ? await r.json() : null;
+      } catch (e) { console.error('[MARTEAU] ' + nom + ' injoignable :', e.message); return null; }
+      finally { clearTimeout(minuterie); }
+    })();
+    const parcUrba = await sql`
+      SELECT code_parcelle, commune_nom FROM marteau_parcelle
+       WHERE dossier_id = ${d.id} AND en_perimetre AND siren_proprietaire = ${d.siren_tete}
+       ORDER BY commune_nom, code_parcelle LIMIT ${URBA_MAX}::int
+    `;
+    const promesseUrba = !parcUrba.length ? Promise.resolve(null)
+      : appelSource('URBA', URBA + '/api/urbanisme', { parcelles: parcUrba.map((x) => x.code_parcelle) }, 45000);
+    const parcXylo = await sql`
+      SELECT code_parcelle, commune_nom FROM marteau_parcelle
+       WHERE dossier_id = ${d.id} AND en_perimetre AND siren_proprietaire = ${d.siren_tete}
+       ORDER BY commune_nom, code_parcelle LIMIT ${PARCELLE_MAX}::int
+    `;
+    const promesseXyloParcelles = !parcXylo.length ? Promise.resolve(null)
+      : appelSource('XYLO (parcelles)', XYLO + '/api/parcelle', { parcelles: parcXylo.map((x) => x.code_parcelle) }, 20000);
+    const communesXylo = await sql`
+      SELECT commune_insee AS insee, max(commune_nom) AS nom
+        FROM marteau_parcelle
+       WHERE dossier_id = ${d.id} AND en_perimetre AND siren_proprietaire = ${d.siren_tete}
+       GROUP BY commune_insee ORDER BY commune_insee
+    `;
+    const promesseXyloCommunes = !communesXylo.length ? Promise.resolve(null)
+      : appelSource('XYLO', XYLO + '/api/situation', { insee: communesXylo.map((c) => c.insee) }, 8000);
     { const le = envoyeLe("Liste des autorisations d'urbanisme délivrées");
       if (le) poser('urba_attente', { date: le }); else poser('urba_a_solliciter'); }
     // Organisation de la zone — lue dans URBA (règle validée par JFD le
@@ -262,26 +305,8 @@ export default async function handler(req, res) {
     // URBA ne lit pas Sitadel : `autorisations` et `assurance` restent en
     // attente. Le nom de l'outil n'apparaît dans aucune phrase.
     {
-      const lesParcelles = await sql`
-        SELECT code_parcelle, commune_nom FROM marteau_parcelle
-         WHERE dossier_id = ${d.id} AND en_perimetre AND siren_proprietaire = ${d.siren_tete}
-         ORDER BY commune_nom, code_parcelle LIMIT ${URBA_MAX}::int
-      `;
-      let ur = null;
-      if (lesParcelles.length) {
-        try {
-          const ctl = new AbortController();
-          const minuterie = setTimeout(() => ctl.abort(), 45000);
-          const r = await fetch(URBA + '/api/urbanisme', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ parcelles: lesParcelles.map((x) => x.code_parcelle) }),
-            signal: ctl.signal,
-          });
-          clearTimeout(minuterie);
-          if (r.ok) ur = await r.json();
-        } catch (e) { console.error('[MARTEAU] URBA injoignable :', e.message); }
-      }
+      const lesParcelles = parcUrba;
+      const ur = await promesseUrba;
       if (!lesParcelles.length) {
         poser('zone_attente');
       } else if (!ur || !ur.parcelles) {
@@ -351,26 +376,9 @@ export default async function handler(req, res) {
     // parcelle par la porte /api/parcelle (famille 8, orange). Trois états : en totalité, en
     // partie (part de surface, indicative), hors périmètre. Porte muette : jaune, on le dit.
     {
-      const PARCELLE_MAX = 8;
-      const pcl = await sql`
-        SELECT code_parcelle, commune_nom FROM marteau_parcelle
-         WHERE dossier_id = ${d.id} AND en_perimetre AND siren_proprietaire = ${d.siren_tete}
-         ORDER BY commune_nom, code_parcelle LIMIT ${PARCELLE_MAX}::int
-      `;
+      const pcl = parcXylo;
       if (pcl.length) {
-        let xp = null;
-        try {
-          const ctl = new AbortController();
-          const minuterie = setTimeout(() => ctl.abort(), 20000);
-          const r = await fetch(XYLO + '/api/parcelle', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ parcelles: pcl.map((x) => x.code_parcelle) }),
-            signal: ctl.signal,
-          });
-          clearTimeout(minuterie);
-          if (r.ok) xp = await r.json();
-        } catch (e) { console.error('[MARTEAU] XYLO (parcelles) injoignable :', e.message); }
+        const xp = await promesseXyloParcelles;
         const nomP = (code, nom) => {
           const lib = String(code).replace(/^[0-9AB]\d{4}\d{3}/, '')
             .replace(/^([A-Z0-9]{2})0*(\d+)$/, (x, sec, num) => `${sec.replace(/^0(?=[A-Z])/, '')} ${num}`).trim();
@@ -379,6 +387,9 @@ export default async function handler(req, res) {
         const partTxt = (o) => (o.etat === 'totalite' ? 'en totalité'
           : o.etat === 'partie' ? `en partie, environ ${o.part} % de la surface`
           : o.etat === 'limite' ? 'en limite, moins de 1 % de la surface' : 'part non mesurée');
+        // 02/01/2027 (piste 1) : le plafond est DIT, comme pour le relevé d'urbanisme et les autorisations.
+        const resteP = parc.total - pcl.length;
+        const limiteP = resteP > 0 ? `relevé limité aux ${pcl.length} premières parcelles, ${resteP} restant à examiner` : '';
         if (!xp || !xp.parcelles) {
           poser('env_parcelle_non_verifie', { precision: "la source n'a pas répondu, actualiser le dossier" });
         } else {
@@ -396,7 +407,11 @@ export default async function handler(req, res) {
           const courtP = (l) => l.slice(0, 8).join(' ; ') + (l.length > 8 ? ` ; et ${l.length - 8} autre(s)` : '');
           if (old.length) poser('env_debroussaillement', { precision: courtP(old) });
           if (peb.length) poser('env_bruit', { precision: courtP(peb) });
-          if (muet.length) poser('env_parcelle_non_verifie', { precision: 'parcelle(s) non relevée(s) : ' + courtP(muet) });
+          if (muet.length || limiteP) {
+            poser('env_parcelle_non_verifie', {
+              precision: [muet.length ? 'parcelle(s) non relevée(s) : ' + courtP(muet) : '', limiteP].filter(Boolean).join(' ; '),
+            });
+          }
         }
       }
     }
@@ -504,28 +519,11 @@ export default async function handler(req, res) {
     // Zonage partiel ou XYLO injoignable : la phrase le dit. ADEME (DPE)
     // n'est pas encore branchée.
     {
-      const communes = await sql`
-        SELECT commune_insee AS insee, max(commune_nom) AS nom
-          FROM marteau_parcelle
-         WHERE dossier_id = ${d.id} AND en_perimetre AND siren_proprietaire = ${d.siren_tete}
-         GROUP BY commune_insee ORDER BY commune_insee
-      `;
+      const communes = communesXylo;
       const nomC = (c) => (c.nom ? c.nom + ' (' + c.insee + ')' : c.insee);
       const liste = [];
       if (communes.length) {
-        let xy = null;
-        try {
-          const ctl = new AbortController();
-          const minuterie = setTimeout(() => ctl.abort(), 8000);
-          const r = await fetch(XYLO + '/api/situation', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ insee: communes.map((c) => c.insee) }),
-            signal: ctl.signal,
-          });
-          clearTimeout(minuterie);
-          if (r.ok) xy = await r.json();
-        } catch (e) { console.error('[MARTEAU] XYLO injoignable :', e.message); }
+        const xy = await promesseXyloCommunes;
 
         if (!xy || !xy.communes) {
           poser('diag_arretes_non_verifie');
@@ -785,8 +783,10 @@ export default async function handler(req, res) {
     poser('fisc_cession_attente');
 
     // Écriture. On repose tout : les voyants sont un CALCUL, pas une trace.
-    await sql`DELETE FROM marteau_voyant WHERE dossier_id = ${d.id}`;
+    // 02/01/2027 (piste 3) : effacement et réécriture dans UNE SEULE transaction. Avant, les voyants étaient
+    // effacés puis réécrits un par un : une coupure au milieu laissait un dossier à moitié rempli, sans alerte.
     const parCouleur = { canard: 0, jaune: 0, orange: 0, carmin: 0 };
+    const lignesV = [];
     for (const v of voyants) {
       const p = PHRASES[v.code];
       // Un code de phrase inconnu ne doit pas faire tomber toute
@@ -794,12 +794,16 @@ export default async function handler(req, res) {
       if (!p) { console.error('[MARTEAU] bloc de phrase inconnu :', v.code); continue; }
       const rid = refId(p.famille, p.voyant);
       if (!rid) continue;
-      await sql`
-        INSERT INTO marteau_voyant (dossier_id, voyant_ref_id, couleur, phrase_code, precisions)
-        VALUES (${d.id}, ${rid}, ${p.couleur}, ${v.code}, ${JSON.stringify(v.precisions)}::jsonb)
-      `;
+      lignesV.push({ rid: Number(rid), couleur: p.couleur, code: v.code, precisions: v.precisions });
       parCouleur[p.couleur] += 1;
     }
+    await sql.transaction([
+      sql`DELETE FROM marteau_voyant WHERE dossier_id = ${d.id}`,
+      sql`INSERT INTO marteau_voyant (dossier_id, voyant_ref_id, couleur, phrase_code, precisions)
+          SELECT ${d.id}, (e.v->>'rid')::bigint, (e.v->>'couleur')::marteau_couleur, e.v->>'code', coalesce(e.v->'precisions', '{}'::jsonb)
+            FROM jsonb_array_elements(${JSON.stringify(lignesV)}::jsonb) WITH ORDINALITY AS e(v, n)
+           ORDER BY e.n`,
+    ]);
 
     // ---------------------------------------------------- registre des pièces
     // Chaque jaune attend une pièce précise : le registre les liste comme
