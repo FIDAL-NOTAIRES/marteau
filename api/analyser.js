@@ -331,6 +331,8 @@ export default async function handler(req, res) {
         const morceaux = [], zacs = [], echecs = [];
         // 01/01/2027 — points de vigilance rendus par le relevé d'urbanisme (champ `vigilance`)
         const vigOrange = [], vigJaune = [];
+        // 02/01/2027 (JFD) — les mêmes relevés en LIGNES, pour le tableau du rapport (la phrase `detail` reste inchangée)
+        const lignesZ = [], lignesVO = [], lignesVJ = [];
         for (const x of lesParcelles) {
           const u = ur.parcelles[x.code_parcelle];
           const nom = libP(x.code_parcelle, x.commune_nom);
@@ -351,24 +353,30 @@ export default async function handler(req, res) {
           if ((u.zac || []).length) { t += ' ; périmètre de zone d\'aménagement concerté : ' + u.zac.join(', '); zacs.push(nom); }
           if (u.partiel) t += ' (certaines couches n\'ont pas répondu, relevé partiel)';
           morceaux.push(t);
+          lignesZ.push({ p: nom,
+            zone: zones.length ? zones.join(', ') : (u.rnu ? "règlement national d'urbanisme, sans document local" : (docs.length ? 'zonage non publié pour cette parcelle' : 'aucun document publié au Géoportail, à obtenir de la commune')),
+            docs: (u.documents || []).map((dd) => ({ type: TYPE_DOC[String(dd.type || '').toUpperCase()] || dd.type || "document d'urbanisme", approuve: dd.approuve_le || '' })), sup, zac: u.zac || [], partiel: Boolean(u.partiel) });
           for (const v of (Array.isArray(u.vigilance) ? u.vigilance : [])) {
             const lib = nom + ' — ' + String(v.titre || '').toLowerCase() + (v.source && String(v.source).toLowerCase() !== String(v.titre || '').toLowerCase() ? ' (' + v.source + ')' : '');
-            if (v.n === 'o' && ['er', 'ebc', 'pprt'].includes(v.cle)) vigOrange.push(lib);
-            else if (v.n === 'j' && ['za', 'zn', 'cc'].includes(v.cle)) vigJaune.push(lib);
+            const ligneV = { p: nom, point: String(v.titre || ''), source: v.source && String(v.source).toLowerCase() !== String(v.titre || '').toLowerCase() ? String(v.source) : '' };
+            if (v.n === 'o' && ['er', 'ebc', 'pprt'].includes(v.cle)) { vigOrange.push(lib); lignesVO.push(ligneV); }
+            else if (v.n === 'j' && ['za', 'zn', 'cc'].includes(v.cle)) { vigJaune.push(lib); lignesVJ.push(ligneV); }
           }
         }
         if (!morceaux.length) {
           poser('zone_non_verifie', { raison: "aucune parcelle n'a pu être interrogée sur le Géoportail de l'urbanisme (" + echecs.slice(0, 5).join(' ; ') + ')' });
         } else {
           let detail = morceaux.slice(0, 8).join(' ; ') + (morceaux.length > 8 ? ` ; et ${morceaux.length - 8} autre(s) parcelle(s)` : '');
-          if (echecs.length) detail += ' ; non relevé : ' + echecs.slice(0, 5).join(', ') + (echecs.length > 5 ? ` et ${echecs.length - 5} autre(s)` : '');
+          const suiteZ = morceaux.length > 8 ? [`${morceaux.length - 8} autre(s) parcelle(s) non reprise(s) ici`] : [];
+          if (echecs.length) { const e = 'non relevé : ' + echecs.slice(0, 5).join(', ') + (echecs.length > 5 ? ` et ${echecs.length - 5} autre(s)` : ''); detail += ' ; ' + e; suiteZ.push(e); }
           const reste = parc.total - lesParcelles.length;
-          if (reste > 0) detail += ` ; relevé limité aux ${lesParcelles.length} premières parcelles, ${reste} restant à examiner`;
-          poser('zone_urbanisme', { date: aujourdhui(), detail });
+          if (reste > 0) { const e = `relevé limité aux ${lesParcelles.length} premières parcelles, ${reste} restant à examiner`; detail += ' ; ' + e; suiteZ.push(e); }
+          poser('zone_urbanisme', { date: aujourdhui(), detail, lignes: lignesZ.slice(0, 8), suite: suiteZ.join(' ; ') });
           if (zacs.length) poser('zone_cahier');
           const courtV = (l) => l.slice(0, 8).join(' ; ') + (l.length > 8 ? ` ; et ${l.length - 8} autre(s)` : '');
-          if (vigOrange.length) poser('zone_vigilance', { detail: courtV(vigOrange) });
-          if (vigJaune.length) poser('zone_vigilance_info', { detail: courtV(vigJaune) });
+          const suiteV = (l) => (l.length > 8 ? `${l.length - 8} autre(s) point(s) non repris ici` : '');
+          if (vigOrange.length) poser('zone_vigilance', { detail: courtV(vigOrange), lignes: lignesVO.slice(0, 8), suite: suiteV(vigOrange) });
+          if (vigJaune.length) poser('zone_vigilance_info', { detail: courtV(vigJaune), lignes: lignesVJ.slice(0, 8), suite: suiteV(vigJaune) });
         }
       }
     }
@@ -449,6 +457,7 @@ export default async function handler(req, res) {
         poser('urba_releve_impossible', { raison: "la base Sitadel n'a pas répondu, actualiser le dossier" });
         poser('assurance_non_verifie', { raison: "la base des autorisations d'urbanisme n'a pas répondu" });
       } else {
+        const lignesA = [];   // 02/01/2027 — le relevé en lignes, pour le tableau du rapport
         const listes = [], sansAutor = [], ecarts = [], echecs = [], partiels = [], vides = [];
         let recente = false, sitadelOk = 0;
         for (const x of parcTravaux) {
@@ -460,6 +469,10 @@ export default async function handler(req, res) {
           const autor = (t.autorisations || []).filter((a) => a.etat !== 'annulé');
           if (!autor.length) vides.push(nom);
           if (autor.length) {
+            lignesA.push({ p: nom, actes: autor.slice(0, 6).map((a) => ({ type: a.type || '', num: a.numero || '',
+              objet: [a.nature, a.famille && a.famille !== 'logements' && a.famille !== 'locaux' ? null : a.famille].filter(Boolean).join(', '),
+              delivre: dFr(a.autorise_le) || '', acheve: dFr(a.achevement_declare) || '', ancien: Boolean(!a.achevement_declare && a.autorise_le && a.autorise_le < quinzeAns) })),
+              plus: Math.max(0, autor.length - 6) });
             listes.push(nom + ' : ' + autor.slice(0, 6).map((a) => {
               let s2 = (TYPE[a.type] || 'autorisation') + (a.numero ? ' n° ' + a.numero : '');
               const quoi = [a.nature, a.famille && a.famille !== 'logements' && a.famille !== 'locaux' ? null : a.famille].filter(Boolean);
@@ -497,7 +510,8 @@ export default async function handler(req, res) {
           poser('urba_releve_impossible', { raison: "aucune parcelle n'a pu être interrogée sur la base Sitadel (" + echecs.slice(0, 5).join(' ; ') + ')' });
           poser('assurance_non_verifie', { raison: "la base des autorisations d'urbanisme n'a pas répondu" });
         } else {
-          if (listes.length) poser('urba_releve', { date: aujourdhui(), detail: court(listes) + suffixe });
+          if (listes.length) poser('urba_releve', { date: aujourdhui(), detail: court(listes) + suffixe, lignes: lignesA.slice(0, 8),
+            suite: [listes.length > 8 ? `${listes.length - 8} autre(s) parcelle(s) non reprise(s) ici` : '', suffixe.replace(/^ ; /, '')].filter(Boolean).join(' ; ') });
           // Pas de doublon : une parcelle bâtie sans autorisation est déjà
           // dite par `urba_sans_autorisation` (constaté sur 2026-0002, 09/11).
           else if (!sansAutor.length) poser('urba_aucune', { date: aujourdhui(), perimetre: court(vides) + suffixe });
