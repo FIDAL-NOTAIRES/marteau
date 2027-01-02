@@ -1167,6 +1167,41 @@ accesVerifier();
         } catch (e) { out.erreurs.push('contours de ' + insee + ' indisponibles'); }
       }
     }
+    // 02/01/2027 (arbitrage de JFD) — PAGE DE GARDE : vue aérienne de la PARCELLE PRINCIPALE du périmètre (la plus grande
+    // au nom de la société auditée, à défaut la plus grande du périmètre), photographie aérienne de l'IGN, contour tracé.
+    // Une seule image, en bandeau (1 400 × 350). Rien d'obtenu : la page de garde se compose sans photo, et la source est
+    // nommée avec les autres sources de cartes non obtenues.
+    try {
+      const aireM2 = (g) => { const e = etendue([g]); let a = 0;
+        (g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : []).forEach((poly) => { const an = poly[0] || [];
+          for (let i = 0; i < an.length - 1; i++) a += (an[i][0] * e.kx) * (an[i + 1][1] * e.ky) - (an[i + 1][0] * e.kx) * (an[i][1] * e.ky); });
+        return Math.abs(a) / 2; };
+      const avecContour = parcelles.filter((p) => geo[p.ref]);
+      const cand = avecContour.filter((p) => p.siren === audite);
+      const liste = cand.length ? cand : avecContour;
+      if (liste.length) {
+        say('Page de garde : vue aérienne…');
+        const princ = liste.map((p) => ({ p, a: aireM2(geo[p.ref]) })).sort((x, y) => y.a - x.a)[0].p;
+        const GL = 1400, GH = 350, e = etendue([geo[princ.ref]]);
+        const marge = Math.max(45, Math.max(e.lM, e.hM) * 0.4);
+        let l = e.lM + 2 * marge, h = e.hM + 2 * marge;
+        if (l / h > GL / GH) h = l * GH / GL; else l = h * GL / GH;
+        const mx = (e.lonMin + e.lonMax) / 2, my = (e.latMin + e.latMax) / 2;
+        const b = { lonMin: mx - l / 2 / e.kx, lonMax: mx + l / 2 / e.kx, latMin: my - h / 2 / e.ky, latMax: my + h / 2 / e.ky };
+        const photo = await image(WMS_IGN + '?' + new URLSearchParams({ SERVICE: 'WMS', VERSION: '1.3.0', REQUEST: 'GetMap', LAYERS: 'ORTHOIMAGERY.ORTHOPHOTOS', STYLES: '', CRS: 'EPSG:4326',
+          BBOX: b.latMin + ',' + b.lonMin + ',' + b.latMax + ',' + b.lonMax, WIDTH: String(GL), HEIGHT: String(GH), FORMAT: 'image/jpeg' }).toString());
+        const cv = document.createElement('canvas'); cv.width = GL; cv.height = GH;
+        const cx = cv.getContext('2d'); cx.drawImage(photo, 0, 0, GL, GH);
+        const X = (lon) => (lon - b.lonMin) / (b.lonMax - b.lonMin) * GL, Y = (lat) => (b.latMax - lat) / (b.latMax - b.latMin) * GH;
+        const g = geo[princ.ref], polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+        const tracer = () => { cx.beginPath(); polys.forEach((poly) => poly.forEach((an) => { an.forEach(([x, y], i) => (i ? cx.lineTo(X(x), Y(y)) : cx.moveTo(X(x), Y(y)))); cx.closePath(); })); };
+        cx.lineJoin = 'round';
+        tracer(); cx.strokeStyle = 'rgba(15,34,56,.55)'; cx.lineWidth = 8; cx.stroke();
+        tracer(); cx.strokeStyle = '#FFFFFF'; cx.lineWidth = 3.5; cx.stroke();
+        const sec = String(princ.ref).slice(8, 10).replace(/^0/, ''), num = String(+String(princ.ref).slice(10));
+        out.garde = { data: await exporter(cv), l: GL, h: GH, parcelle: (princ.commune ? princ.commune + ' ' : '') + sec + ' ' + num, total: parcelles.length };
+      }
+    } catch (e) { out.erreurs.push('vue aérienne de la page de garde : ' + e.message); }
     const cadrages = decouper(parcelles, geo, LL).map((c) => Object.assign(c, { cadre: cadrer(c.parcelles.map((p) => geo[p.ref])) }));
     const socs = [...new Set(parcelles.map((p) => p.siren).filter((s) => s && s !== audite))];
     const teinteSoc = (s) => (s === audite ? '#A01040' : TEINTES_SOC[socs.indexOf(s) % TEINTES_SOC.length]);
@@ -1259,7 +1294,7 @@ accesVerifier();
   function construireRapport(docx, d, options = {}) {
     const {
       Document, Paragraph, TextRun, Table, TableRow, TableCell, WidthType, AlignmentType,
-      BorderStyle, ShadingType, HeadingLevel, Footer, Header, PageNumber, PageBreak,
+      BorderStyle, ShadingType, HeadingLevel, Footer, Header, PageNumber, PageBreak, VerticalAlign,
       ImageRun, Bookmark, InternalHyperlink, ExternalHyperlink,
     } = docx;
     // 08/12/2026 : rapport en anglais (bouton « Rapport client en anglais »), même contenu, tables fixes ci-dessus
@@ -1295,13 +1330,23 @@ accesVerifier();
       keepNext: o.keepNext, indent: o.indent, border: o.border,
     });
     // 08/12/2026 : chaque titre porte un signet (id stable), cible des liens du sommaire et de l'Executive summary
-    const titre = (texte, niveau = 1, id) => new Paragraph({
-      heading: niveau === 1 ? HeadingLevel.HEADING_1 : HeadingLevel.HEADING_2,
-      children: [id && Bookmark ? new Bookmark({ id, children: [t(texte, { bold: true, size: niveau === 1 ? 28 : 23, color: COUL.nuit, brut: true })] })
-        : t(texte, { bold: true, size: niveau === 1 ? 28 : 23, color: COUL.nuit, brut: true })],
-      spacing: { before: niveau === 1 ? 360 : 240, after: 120 }, keepNext: true,
-      border: niveau === 1 ? { bottom: { style: BorderStyle.SINGLE, size: 6, color: COUL.canard, space: 4 } } : undefined,
+    // 02/01/2027 (JFD : « plus de visibilité sur les titres et sous-titres, en restant très professionnel ») —
+    // titre de partie : bandeau bleu nuit, texte blanc ; sous-titre : bandeau gris clair, barre à gauche (canard, ou la
+    // couleur de la famille). Ombrage et bordures de PARAGRAPHE : rendus tels quels par Word et par le module PDF commun.
+    // Word trace la bordure d'un paragraphe HORS de son retrait, le module PDF DANS son retrait : le retrait qui aligne le
+    // bandeau sur les tableaux n'est donc pas le même dans les deux cas.
+    const RETRAIT_B = options.format === 'pdf' ? { left: 0, right: 0 } : { left: 140, right: 100 };
+    const trait = (c, size, space) => ({ style: BorderStyle.SINGLE, size, color: c, space });
+    const bandeau = (enfants, id, o = {}) => new Paragraph({
+      heading: o.niveau === 1 ? HeadingLevel.HEADING_1 : (o.niveau === 2 ? HeadingLevel.HEADING_2 : undefined),
+      children: id && Bookmark ? [new Bookmark({ id, children: enfants })] : enfants,
+      spacing: { before: o.before ?? 280, after: o.after ?? 140 }, keepNext: true, indent: RETRAIT_B,
+      shading: { type: ShadingType.CLEAR, color: 'auto', fill: o.fond },
+      border: { top: trait(o.fond, 8, 4), bottom: trait(o.fond, 8, 4), right: trait(o.fond, 8, 4), left: trait(o.barre || o.fond, o.barre ? 36 : 8, 5) },
     });
+    const titre = (texte, niveau = 1, id) => (niveau === 1
+      ? bandeau([t(texte, { bold: true, size: 28, color: COUL.blanc, brut: true })], id, { niveau: 1, fond: COUL.nuit, before: 420, after: 200 })
+      : bandeau([t(texte, { bold: true, size: 23, color: COUL.nuit, brut: true })], id, { niveau: 2, fond: 'F4F5F7', barre: COUL.canard }));
     const lien = (texte, id, o = {}) => (InternalHyperlink
       ? new InternalHyperlink({ anchor: id, children: [t(texte, Object.assign({ color: COUL.canard, souligne: true, brut: true }, o))] })
       : t(texte, o));
@@ -1351,48 +1396,108 @@ accesVerifier();
 
     const corps = [];
 
-    // ---------- 1. Page de garde (08/12/2026 : logo réuni, comme VITIS)
-    corps.push(p('', { after: 400 }));
-    if (ImageRun) corps.push(new Paragraph({ alignment: AlignmentType.LEFT, spacing: { after: 1600 }, children: [new ImageRun({ data: octets(LOGO_REUNI), transformation: { width: 260, height: Math.round(260 * LOGO_REUNI_H / LOGO_REUNI_L) } })] }));
-    else corps.push(p([t('FIDAL NOTAIRES', { bold: true, size: 22, color: COUL.canard, brut: true })], { after: 2400 }));
-    corps.push(
-      p([t(L('Rapport d’audit du patrimoine immobilier', 'Real estate portfolio audit report'), { bold: true, size: 44, color: COUL.nuit, brut: true })], { after: 240 }),
-      p([t(doss.denomination || '—', { bold: true, size: 32, brut: true })], { after: 80 }),
-      p([t('SIREN ' + (doss.siren || '—'), { size: 22, color: COUL.gris, brut: true })], { after: 600 }),
-      p([t(L('Dossier ', 'File '), { size: 20 }), t(doss.reference || '—', { bold: true, size: 20 })], { after: 40 }),
-      p([t(L('Associé en charge : ', 'Partner in charge: ') + (doss.associe || '—') + (doss.collaborateur ? (String(doss.collaborateur).includes('/') ? L(' · collaborateurs : ', ' · associates: ') + String(doss.collaborateur).split('/').join(', ') : L(' · collaborateur : ', ' · associate: ') + doss.collaborateur) : ''), { size: 20, brut: true })], { after: 40 }),
-      p([t(EN ? [doss.numero_kivia ? 'Kivia ' + doss.numero_kivia : 'Kivia number not entered',
-        doss.delai_audit_jours ? 'audit within ' + doss.delai_audit_jours + ' days' : 'audit period not entered',
-        doss.date_signature_prevue ? 'signing planned on ' + dateFr(doss.date_signature_prevue) : 'signing not dated'].join(' · ')
-        : infosOuvertureTexte(doss), { size: 20 })], { after: 40 }),
-      p([t(L('Dossier ouvert le ', 'File opened on ') + dateFr(doss.ouvert_le) + L(' · rapport établi le ', ' · report prepared on ') + dateFr(maintenant), { size: 20 })], { after: 600 }),
-      provisoire
-        ? p([t(L('RAPPORT PROVISOIRE', 'DRAFT REPORT'), { bold: true, size: 24, color: COUL.orange, brut: true }), t(EN ? ' — ' + pl(ouvertes.length, 'reservation', 'reservations') + ' still open. It does not constitute a final opinion.' : ' — ' + ouvertes.length + ' réserve(s) encore ouverte(s). Il ne vaut pas avis définitif.', { size: 20 })])
-        : p([t(L('Aucune réserve ouverte : rapport susceptible de version définitive, après relecture et signature de l’associé.', 'No reservation open: the report may be issued in final form after review and signature by the partner.'), { bold: true, size: 20, color: COUL.canard })]),
-      p([t(L('Les constats ci-dessous sont établis à partir des bases publiques (cadastre et fichiers fonciers, BODACC, registre national des entreprises, filiation cadastrale) et des pièces reçues à la date du rapport. Ils ne se substituent pas à l’examen des titres par le notaire.',
-        'The findings below are based on public databases (cadastre and land files, BODACC, national business register, cadastral lineage) and on the documents received at the date of the report. They do not replace the examination of the title deeds by the notary.'), { size: 18, italics: true, color: COUL.gris })], { before: 400 }),
-    );
-    if (EN) corps.push(p([t('Areas are given in hectares (ha), ares (a) and centiares (ca), as in French land records: 1 hectare = 2.471 acres; 1 are = 100 m².', { size: 18, italics: true, color: COUL.gris, brut: true })], { before: 120 }));
-    // 11/12/2026 (arbitrage de JFD du 10 et du 11/12) : rapport DÉFINITIF en PDF — code QR et lien de vérification PISTIS
-    if (options.pistis && ImageRun) {
-      const P = options.pistis, sans = { style: BorderStyle.NONE };
-      const aucun = { top: sans, bottom: sans, left: sans, right: sans };
-      corps.push(new Table({
-        width: { size: LARGEUR, type: WidthType.DXA }, columnWidths: [1900, LARGEUR - 1900],
+    // ---------- 1. Page de garde
+    // 02/01/2027 (arbitrage de JFD, maquette C) : fond blanc, liseré bleu nuit à gauche, vue aérienne du bien en bandeau,
+    // surtitre au slash ocre, titre souligné d'un filet ocre, fiche du dossier sur gris clair, encadré d'état. Tout tient
+    // dans UN tableau à deux colonnes (le liseré, puis le contenu) : c'est la seule forme que Word et le module PDF commun
+    // rendent de la même façon. Les phrases d'état et la mention des constats sont celles de la garde précédente.
+    {
+      const G = options.cartes && options.cartes.garde;
+      const sansB = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' };
+      const aucunB = { top: sansB, bottom: sansB, left: sansB, right: sansB };
+      const LISERE = 240, MARGE_G = 420, CONTENU = LARGEUR - LISERE, UTILE = CONTENU - MARGE_G;
+      const GRIS_BLEU = '4F6379', GRIS_CLAIR = 'F4F5F7', OCRE = 'E3CC7A';
+      // Hauteur : le module PDF commun compose plus haut que Word (police, interligne) ; la garde doit y tenir sur UNE page,
+      // note anglaise et bloc de vérification PISTIS compris. Ce bloc (rapport définitif en PDF) est placé en tête, à droite
+      // du logo : posé sous la garde, il passait seul en page 2. La garde se resserre un peu quand il est là.
+      const AIR = options.pistis ? -120 : 60;
+      const L_LOGO = 3700;   // largeur de la case du logo (le logo fait 230 px, soit 3 450 vingtièmes de point)
+      const lib = (texte) => new TextRun({ text: String(texte), font: POLICE, size: 15, bold: true, color: GRIS_BLEU, characterSpacing: 24 });
+      const caseFiche = (etiquette, valeur, precision, bas) => new TableCell({
+        width: { size: Math.floor(UTILE / 2), type: WidthType.DXA }, shading: { type: ShadingType.CLEAR, fill: GRIS_CLAIR, color: 'auto' },
+        borders: bas ? { top: sansB, left: sansB, right: sansB, bottom: { style: BorderStyle.SINGLE, size: 4, color: 'DADFE4' } } : aucunB,
+        margins: { top: 130, bottom: 130, left: 220, right: 160 },
+        children: [new Paragraph({ spacing: { after: 40 }, children: [lib(etiquette)] }),
+          p([t(valeur, { size: 22, color: COUL.nuit, brut: true })], { after: precision ? 30 : 0 })]
+          .concat(precision ? [p([t(precision, { size: 16, color: GRIS_BLEU, brut: true })], { after: 0 })] : []),
+      });
+      const collabs = doss.collaborateur ? String(doss.collaborateur).split('/').map((x) => x.trim()).filter(Boolean) : [];
+      const lignesFiche = [
+        new TableRow({ cantSplit: true, children: [
+          caseFiche(L('DOSSIER', 'FILE'), doss.reference || '—', doss.numero_kivia ? 'Kivia ' + doss.numero_kivia : L('numéro Kivia non renseigné', 'Kivia number not entered'), true),
+          caseFiche(L('OPÉRATION', 'TRANSACTION'), doss.type_operation ? (EN ? ({ vente_immeuble: 'Sale of the property', cession_parts: 'Sale of shares' })[doss.type_operation] || doss.type_operation : (typeof LIB_TYPE_OP !== 'undefined' && LIB_TYPE_OP[doss.type_operation]) || doss.type_operation) : L('non renseignée', 'not entered'), null, true),
+        ] }),
+        new TableRow({ cantSplit: true, children: [
+          caseFiche(L('ASSOCIÉ EN CHARGE', 'PARTNER IN CHARGE'), doss.associe || '—', collabs.length ? L(collabs.length > 1 ? 'collaborateurs : ' : 'collaborateur : ', collabs.length > 1 ? 'associates: ' : 'associate: ') + collabs.join(', ') : null, true),
+          caseFiche(L('RAPPORT ÉTABLI LE', 'REPORT PREPARED ON'), dateFr(maintenant), L('dossier ouvert le ', 'file opened on ') + dateFr(doss.ouvert_le), true),
+        ] }),
+        new TableRow({ cantSplit: true, children: [
+          caseFiche(L('SIGNATURE PRÉVUE', 'SIGNING PLANNED'), doss.date_signature_prevue ? dateFr(doss.date_signature_prevue) : L('non datée', 'not dated'), null, false),
+          caseFiche(L('DÉLAI D’AUDIT', 'AUDIT PERIOD'), doss.delai_audit_jours ? (EN ? doss.delai_audit_jours + ' days' : doss.delai_audit_jours + ' jours') : L('non renseigné', 'not entered'),
+            doss.delai_audit_jours && doss.echeance_audit ? L('échéance le ', 'due on ') + dateFr(doss.echeance_audit) : null, false),
+        ] }),
+      ];
+      const contenu = [];
+      // logo à gauche, nature du rapport à droite
+      contenu.push(new Table({
+        width: { size: UTILE, type: WidthType.DXA }, columnWidths: [L_LOGO, UTILE - L_LOGO],
         rows: [new TableRow({ cantSplit: true, children: [
-          new TableCell({ width: { size: 1900, type: WidthType.DXA }, borders: aucun, margins: { top: 0, bottom: 0, left: 0, right: 120 },
-            children: [new Paragraph({ children: [new ImageRun({ data: P.png, transformation: { width: 112, height: 112 } })] })] }),
-          new TableCell({ width: { size: LARGEUR - 1900, type: WidthType.DXA }, borders: aucun, margins: { top: 120, bottom: 0, left: 120, right: 0 },
-            children: [
-              p([t(L('Vérifier l’authenticité de ce rapport', 'Check the authenticity of this report'), { bold: true, size: 20, color: COUL.nuit, brut: true })], { after: 60 }),
-              p([t(L('Scannez le code ou ouvrez ', 'Scan the code or open '), { size: 17, color: '4A5562', brut: true }),
-                new ExternalHyperlink({ link: P.lien, children: [t(L('la page de vérification de FIDAL Notaires', 'the FIDAL Notaires verification page'), { size: 17, color: COUL.canard, souligne: true, brut: true })] }),
-                t(L(' : elle confirme la date d’émission et, si vous la déposez, que ce fichier n’a pas été modifié.', ': it confirms the date of issue and, if you upload it, that this file has not been altered.'), { size: 17, color: '4A5562', brut: true })], { after: 60 }),
-              p([t(L('Numéro : ', 'Number: ') + P.numero, { size: 13, color: COUL.gris, brut: true })], { after: 0 }),
-            ] }),
+          new TableCell({ width: { size: L_LOGO, type: WidthType.DXA }, borders: aucunB, margins: { top: 0, bottom: 0, left: 0, right: 0 },
+            children: [ImageRun ? new Paragraph({ children: [new ImageRun({ data: octets(LOGO_REUNI), transformation: { width: 230, height: Math.round(230 * LOGO_REUNI_H / LOGO_REUNI_L) } })] })
+              : p([t('FIDAL NOTAIRES', { bold: true, size: 22, color: COUL.canard, brut: true })], { after: 0 })] }),
+          new TableCell({ width: { size: UTILE - L_LOGO, type: WidthType.DXA }, borders: aucunB, verticalAlign: VerticalAlign ? VerticalAlign.CENTER : undefined, margins: { top: 0, bottom: 0, left: 0, right: 0 },
+            children: options.pistis && ImageRun
+              ? [new Table({ width: { size: UTILE - L_LOGO, type: WidthType.DXA }, columnWidths: [UTILE - L_LOGO - 1800, 1800],
+                rows: [new TableRow({ children: [
+                  new TableCell({ width: { size: UTILE - L_LOGO - 1800, type: WidthType.DXA }, borders: aucunB, margins: { top: 0, bottom: 0, left: 0, right: 160 },
+                    children: [
+                      new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { after: options.pistis ? 70 : 0 }, children: [new TextRun({ text: options.interne ? L('RAPPORT INTERNE', 'INTERNAL REPORT') : options.travail ? L('DOCUMENT DE TRAVAIL', 'WORKING DOCUMENT') : L('RAPPORT CLIENT', 'CLIENT REPORT'), font: POLICE, size: 17, bold: true, color: COUL.nuit, characterSpacing: 30 })] }),
+                      new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { after: 40 }, children: [t(L('Vérifier l’authenticité de ce rapport', 'Check the authenticity of this report'), { bold: true, size: 17, color: COUL.nuit, brut: true })] }),
+                      new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { after: 40 }, children: [t(L('Scannez le code ou ouvrez ', 'Scan the code or open '), { size: 14, color: '4A5562', brut: true }),
+                        new ExternalHyperlink({ link: options.pistis.lien, children: [t(L('la page de vérification de FIDAL Notaires', 'the FIDAL Notaires verification page'), { size: 14, color: COUL.canard, souligne: true, brut: true })] }),
+                        t(L(' : elle confirme la date d’émission et, si vous la déposez, que ce fichier n’a pas été modifié.', ': it confirms the date of issue and, if you upload it, that this file has not been altered.'), { size: 14, color: '4A5562', brut: true })] }),
+                      new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { after: 0 }, children: [t(L('Numéro : ', 'Number: ') + options.pistis.numero, { size: 13, color: COUL.gris, brut: true })] }),
+                    ] }),
+                  new TableCell({ width: { size: 1800, type: WidthType.DXA }, borders: aucunB, margins: { top: 0, bottom: 0, left: 0, right: 0 },
+                    children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [new ImageRun({ data: options.pistis.png, transformation: { width: 112, height: 112 } })] })] }),
+                ] })] })]
+              : [new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { after: options.pistis ? 70 : 0 }, children: [new TextRun({ text: options.interne ? L('RAPPORT INTERNE', 'INTERNAL REPORT') : options.travail ? L('DOCUMENT DE TRAVAIL', 'WORKING DOCUMENT') : L('RAPPORT CLIENT', 'CLIENT REPORT'), font: POLICE, size: 17, bold: true, color: COUL.nuit, characterSpacing: 30 })] })] }),
+        ] })],
+      }));
+      // vue aérienne du bien, ou un blanc quand elle n'a pas pu être fabriquée
+      if (G && G.data && ImageRun) {
+        const lpx = Math.floor(UTILE / 15), hpx = Math.round(lpx * G.h / G.l);
+        contenu.push(new Paragraph({ spacing: { before: 420 + AIR, after: 70 }, children: [new ImageRun({ data: G.data, transformation: { width: lpx, height: hpx } })] }));
+        contenu.push(p([t(L('Vue aérienne — ', 'Aerial view — ') + G.parcelle + (Number(G.total) > 1 ? L(', parcelle principale d’un périmètre de ' + nombre(G.total) + ' parcelles', ', main plot of a scope of ' + nombre(G.total) + ' plots') : '') + L(' · photographie aérienne de l’IGN', ' · IGN aerial photograph'), { size: 14, color: GRIS_BLEU, brut: true })], { after: 520 + AIR }));
+      } else contenu.push(p('', { before: 1500, after: 0 }));
+      contenu.push(new Paragraph({ spacing: { after: 140 }, children: [new TextRun({ text: '/ ', font: POLICE, size: 22, bold: true, color: OCRE }), new TextRun({ text: L('AUDIT IMMOBILIER', 'REAL ESTATE AUDIT'), font: POLICE, size: 19, bold: true, color: GRIS_BLEU, characterSpacing: 40 })] }));
+      // titre sur une ou deux lignes : paragraphe écrit à la main, SANS l'interligne fixe de p() (à cette taille, les lignes se chevauchaient)
+      contenu.push(new Paragraph({ spacing: { before: 0, after: 260 }, border: { bottom: { style: BorderStyle.SINGLE, size: 18, color: OCRE, space: 10 } },
+        children: [t(L('Rapport d’audit du patrimoine immobilier', 'Real estate portfolio audit report'), { bold: true, size: 48, color: COUL.nuit, brut: true })] }));
+      contenu.push(new Paragraph({ spacing: { before: 0, after: 80 }, children: [t(doss.denomination || '—', { bold: true, size: 30, color: COUL.nuit, brut: true })] }));   // sans l'interligne fixe de p() : une dénomination longue tient sur deux lignes
+      contenu.push(p([t('SIREN ' + (doss.siren || '—') + (parc.total ? ' · ' + (EN ? pl(parc.total, 'plot', 'plots') + ' in ' + pl(parc.communes, 'municipality', 'municipalities') : nombre(parc.total) + (Number(parc.total) > 1 ? ' parcelles sur ' : ' parcelle sur ') + nombre(parc.communes) + (Number(parc.communes) > 1 ? ' communes' : ' commune')) : ''), { size: 20, color: GRIS_BLEU, brut: true })], { after: 420 + AIR }));
+      contenu.push(new Table({ width: { size: UTILE, type: WidthType.DXA }, columnWidths: [Math.floor(UTILE / 2), UTILE - Math.floor(UTILE / 2)], rows: lignesFiche }));
+      contenu.push(p('', { after: 200 }));
+      // état du rapport : encadré ocre (provisoire) ou vert amande (aucune réserve ouverte), texte bleu nuit — charte, code des documents
+      contenu.push(new Table({ width: { size: UTILE, type: WidthType.DXA }, columnWidths: [UTILE], rows: [new TableRow({ cantSplit: true, children: [new TableCell({
+        width: { size: UTILE, type: WidthType.DXA }, borders: aucunB, shading: { type: ShadingType.CLEAR, fill: provisoire ? OCRE : '82AA98', color: 'auto' }, margins: { top: 150, bottom: 150, left: 220, right: 220 },
+        children: [provisoire
+          ? p([t(L('RAPPORT PROVISOIRE', 'DRAFT REPORT'), { bold: true, size: 21, color: COUL.nuit, brut: true }), t(EN ? ' — ' + pl(ouvertes.length, 'reservation', 'reservations') + ' still open. It does not constitute a final opinion.' : ' — ' + ouvertes.length + ' réserve(s) encore ouverte(s). Il ne vaut pas avis définitif.', { size: 20, color: COUL.nuit })], { after: 0 })
+          : p([t(L('Aucune réserve ouverte : rapport susceptible de version définitive, après relecture et signature de l’associé.', 'No reservation open: the report may be issued in final form after review and signature by the partner.'), { bold: true, size: 20, color: COUL.nuit })], { after: 0 })],
+      })] })] }));
+      contenu.push(p([t(L('Les constats ci-dessous sont établis à partir des bases publiques (cadastre et fichiers fonciers, BODACC, registre national des entreprises, filiation cadastrale) et des pièces reçues à la date du rapport. Ils ne se substituent pas à l’examen des titres par le notaire.',
+        'The findings below are based on public databases (cadastre and land files, BODACC, national business register, cadastral lineage) and on the documents received at the date of the report. They do not replace the examination of the title deeds by the notary.'), { size: 17, italics: true, color: GRIS_BLEU })], { before: 320, after: 0 }));
+      if (EN) contenu.push(p([t('Areas are given in hectares (ha), ares (a) and centiares (ca), as in French land records: 1 hectare = 2.471 acres; 1 are = 100 m².', { size: 17, italics: true, color: GRIS_BLEU, brut: true })], { before: 100, after: 0 }));
+      corps.push(new Table({
+        width: { size: LARGEUR, type: WidthType.DXA }, columnWidths: [LISERE, CONTENU],
+        rows: [new TableRow({ cantSplit: true, children: [
+          new TableCell({ width: { size: LISERE, type: WidthType.DXA }, borders: aucunB, shading: { type: ShadingType.CLEAR, fill: COUL.nuit, color: 'auto' }, margins: { top: 0, bottom: 0, left: 0, right: 0 }, children: [p('', { after: 0 })] }),
+          new TableCell({ width: { size: CONTENU, type: WidthType.DXA }, borders: aucunB, margins: { top: 60, bottom: 60, left: MARGE_G, right: 0 }, children: contenu }),
         ] })],
       }));
     }
+    // 11/12/2026 (arbitrage de JFD du 10 et du 11/12) : le code QR et le lien de vérification PISTIS du rapport DÉFINITIF en PDF
+    // sont dans la garde ci-dessus, en tête à droite (02/01/2027).
     corps.push(new Paragraph({ children: [new PageBreak()] }));
 
     // 10/12/2026 (arbitrage de JFD du 08/12 en gare) : la page « Ce qui a changé depuis le dernier audit » est RETIRÉE du rapport
@@ -1516,18 +1621,56 @@ accesVerifier();
 
     // ---------- 3. Les dix familles
     corps.push(titre(L('2. Analyse par famille', '2. Analysis by family'), 1, 'm_s2'));
+    // 02/01/2027 (JFD) — chaque constat : son intitulé sur une ligne à lui, puis le texte. Les relevés d'urbanisme
+    // (autorisations, zonage et servitudes, points de vigilance) sont présentés en TABLEAU quand l'analyse en a rendu les
+    // lignes (precisions.lignes, analyse du 02/01/2027 et suivantes) ; sinon le texte d'un seul tenant, comme avant.
+    const cap = (x) => { const s = String(x || ''); return s.charAt(0).toUpperCase() + s.slice(1); };
+    const oC = { size: 17, brut: true };
+    const lignesC = (arr, w) => cellule((arr.length ? arr : ['—']).map((x) => p([t(x, oC)], { after: 20 })), w, oC);
+    const TYPE_AUT = { PC: L('Permis de construire', 'Building permit'), DP: L('Déclaration préalable', 'Prior declaration'), PA: L('Permis d’aménager', 'Development permit'), PD: L('Permis de démolir', 'Demolition permit') };
+    const TABLEAUX = {
+      urba_releve: (lg) => { const W = [1800, 2650, 2288, 1250, 1650], rows = [];
+        lg.forEach((x) => { (x.actes || []).forEach((a, k) => rows.push([
+          cellule(k ? '' : x.p, W[0], Object.assign({ bold: true }, oC)),
+          lignesC([TYPE_AUT[a.type] || L('Autorisation', 'Permit')].concat(a.num ? [L('n° ', 'no. ') + a.num] : []), W[1]),
+          cellule(cap(a.objet) || '—', W[2], oC), cellule(a.delivre || '—', W[3], oC),
+          cellule(a.acheve || (a.ancien ? L('Non déclaré à la base — plus de quinze ans, pour information', 'Not declared in the database — more than fifteen years old, for information') : L('Non déclaré à la base', 'Not declared in the database')), W[4], Object.assign({ color: a.acheve ? undefined : '4A5562' }, oC)),
+        ]));
+        if (x.plus) rows.push([cellule('', W[0], oC), cellule(L('et ' + x.plus + ' autre(s) autorisation(s)', 'and ' + x.plus + ' other permit(s)'), W[1], Object.assign({ italics: true }, oC)), cellule('', W[2], oC), cellule('', W[3], oC), cellule('', W[4], oC)]); });
+        return tableau(W, rows, [L('Parcelle', 'Plot'), L('Autorisation', 'Permit'), L('Objet', 'Purpose'), L('Délivrée le', 'Granted on'), L('Achèvement déclaré', 'Completion declared')]); },
+      zone_urbanisme: (lg) => { const W = [1700, 3000, 2438, 2500];
+        return tableau(W, lg.map((x) => [cellule(x.p, W[0], Object.assign({ bold: true }, oC)),
+          lignesC([cap(x.zone)].concat((x.zac || []).length ? [L('Zone d’aménagement concerté : ', 'Concerted development zone: ') + x.zac.join(', ')] : []).concat(x.partiel ? [L('Relevé partiel : certaines couches n’ont pas répondu', 'Partial record: some layers did not respond')] : []), W[1]),
+          lignesC((x.docs || []).length ? [].concat(...x.docs.map((dd) => [cap(dd.type), dd.approuve ? L('approuvé le ', 'approved on ') + dd.approuve : L('date d’approbation non publiée au Géoportail', 'date of approval not published on the Géoportail')])) : ['—'], W[2]),
+          lignesC((x.sup || []).length ? x.sup.map(cap) : [L('Aucune publiée', 'None published')], W[3])]),
+        [L('Parcelle', 'Plot'), L('Zone', 'Zone'), L('Document d’urbanisme', 'Planning document'), L('Servitudes d’utilité publique', 'Public utility easements')]); },
+      zone_vigilance: (lg) => { const W = [2200, 3400, 4038];
+        return tableau(W, lg.map((x) => [cellule(x.p, W[0], Object.assign({ bold: true }, oC)), cellule(cap(x.point), W[1], oC), cellule(x.source || '—', W[2], oC)]),
+          [L('Parcelle', 'Plot'), L('Point relevé', 'Point recorded'), L('Précision de la source', 'Detail given by the source')]); },
+    };
+    TABLEAUX.zone_vigilance_info = TABLEAUX.zone_vigilance;
+    const rendreVoyant = (v) => {
+      // intitulé du constat : barre de la couleur du voyant (le carré de couleur ne sort pas dans le PDF, police sans ce signe)
+      corps.push(p([t(voyLib(v), { bold: true, size: 21, color: COUL.nuit })], { before: 200, after: 70, keepNext: true, indent: { left: options.format === 'pdf' ? 200 : 300 },
+        border: { left: trait(COUL[v.couleur] || COUL.gris, 36, 6) } }));
+      const pr = v.precisions || {}, texte = voyTexte(v), det = pr.detail != null ? String(pr.detail) : '';
+      const k = det ? texte.indexOf(det) : -1;
+      if (!TABLEAUX[v.code] || !Array.isArray(pr.lignes) || !pr.lignes.length || k < 0) { corps.push(p([t(texte)], { indent: { left: 200 } })); return; }
+      corps.push(p([t(texte.slice(0, k).replace(/\s*:\s*$/, L(' :', ':')))], { indent: { left: 200 }, after: 80, keepNext: true }));
+      corps.push(TABLEAUX[v.code](pr.lignes));
+      if (pr.suite) corps.push(p([t(cap(pr.suite) + '.', { size: 17, italics: true, color: '4A5562', brut: true })], { before: 60, after: 0, indent: { left: 200 } }));
+      const apres = texte.slice(k + det.length).replace(/^\s*\.\s*/, '');
+      if (apres) corps.push(p([t(apres)], { before: 100, indent: { left: 200 } }));
+    };
     familles.forEach((f) => {
-      const entete = [pastille(f.couleur), t(f.numero + '. ' + famLib(f), { bold: true, size: 23, color: COUL.nuit, brut: true }), t(f.couleur ? '  — ' + LIB_C[f.couleur] : L('  — non analysée', '  — not analysed'), { size: 19, color: COUL.gris, brut: true })];
-      corps.push(new Paragraph({
-        children: Bookmark ? [new Bookmark({ id: 'm_f' + f.numero, children: entete })] : entete,
-        spacing: { before: 240, after: 80 }, keepNext: true,
-      }));
+      const entete = [t(f.numero + '. ' + famLib(f), { bold: true, size: 23, color: COUL.nuit, brut: true }), t(f.couleur ? '   —   ' + LIB_C[f.couleur] : L('   —   non analysée', '   —   not analysed'), { size: 19, color: '4A5562', brut: true })];
+      corps.push(bandeau(entete, 'm_f' + f.numero, { fond: 'F4F5F7', barre: COUL[f.couleur] || COUL.gris, before: 320, after: 120 }));
       const note = EN ? NOTE_EN[f.numero] || f.note_fixe : f.note_fixe;
       if (note) corps.push(p(note, { italics: true, color: '4A5562', size: 19 }));
       if (!f.voyants || !f.voyants.length) {
         corps.push(p(L('Aucun constat n’a encore pu être établi pour cette famille.', 'No finding has yet been made for this family.'), { italics: true, color: COUL.gris }));
       }
-      (f.voyants || []).forEach((v) => corps.push(p([pastille(v.couleur), t(voyLib(v) + ' — ', { bold: true }), t(voyTexte(v))], { indent: { left: 200 } })));
+      (f.voyants || []).forEach((v) => rendreVoyant(v));
       // 29/12/2026 (JFD, vocal) — famille 6 : rappel des délais en TABLEAU (qui peut agir, délai, point de départ, texte), repris de TRAVAUX,
       // sans aucune date d'échéance calculée, puis la phrase qui explique le seuil de quinze ans, À TITRE INDICATIF.
       if (Number(f.numero) === 6 && (f.voyants || []).length) {
