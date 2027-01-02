@@ -344,7 +344,7 @@ export default async function handler(req, res) {
           const zones = [...new Set((u.zones || []).map((z) => z.libelle + (z.libelong ? ' — ' + z.libelong.replace(/\.$/, '') : '')))];
           const TYPE_DOC = { PLU: "plan local d'urbanisme", PLUI: "plan local d'urbanisme intercommunal", POS: "plan d'occupation des sols", CC: 'carte communale', PSMV: 'plan de sauvegarde et de mise en valeur' };
           const docs = (u.documents || []).map((dd) => (TYPE_DOC[String(dd.type || '').toUpperCase()] || dd.type || "document d'urbanisme") + (dd.approuve_le ? ' approuvé le ' + dd.approuve_le : ' (date d\'approbation non publiée sur le Géoportail, à vérifier auprès de la commune)'));
-          if (zones.length) t += 'zone ' + zones.join(', ') + (docs.length ? ' du ' + docs.join(', ') : '');
+          if (zones.length) t += 'zone ' + zones.join(', ') + (docs.length ? ' ' + docs.map((x) => (/^carte /.test(x) ? 'de la ' : 'du ') + x).join(', ') : '');
           else if (u.rnu) t += 'commune soumise au règlement national d\'urbanisme, sans document local';
           else if (docs.length) t += docs.join(', ') + ', zonage non publié pour cette parcelle';
           else t += "aucun document publié au Géoportail alors que la commune n'est pas au règlement national d'urbanisme, document à obtenir de la commune";
@@ -357,8 +357,12 @@ export default async function handler(req, res) {
             zone: zones.length ? zones.join(', ') : (u.rnu ? "règlement national d'urbanisme, sans document local" : (docs.length ? 'zonage non publié pour cette parcelle' : 'aucun document publié au Géoportail, à obtenir de la commune')),
             docs: (u.documents || []).map((dd) => ({ type: TYPE_DOC[String(dd.type || '').toUpperCase()] || dd.type || "document d'urbanisme", approuve: dd.approuve_le || '' })), sup, zac: u.zac || [], partiel: Boolean(u.partiel) });
           for (const v of (Array.isArray(u.vigilance) ? u.vigilance : [])) {
-            const lib = nom + ' — ' + String(v.titre || '').toLowerCase() + (v.source && String(v.source).toLowerCase() !== String(v.titre || '').toLowerCase() ? ' (' + v.source + ')' : '');
-            const ligneV = { p: nom, point: String(v.titre || ''), source: v.source && String(v.source).toLowerCase() !== String(v.titre || '').toLowerCase() ? String(v.source) : '' };
+            // 02/01/2027 : la précision de la source ne répète plus le titre (« espace boisé classé (Espace boisé classé à protéger…) »)
+            const titreV = String(v.titre || ''), brutV = String(v.source || '').trim();
+            const redite = Boolean(titreV) && brutV.toLowerCase().startsWith(titreV.toLowerCase());
+            const srcV = redite ? brutV.slice(titreV.length).replace(/^[\s:,–—-]+/, '') : brutV;
+            const lib = nom + ' — ' + titreV.toLowerCase() + (srcV ? (redite ? ' ' + srcV : ' (' + srcV + ')') : '');
+            const ligneV = { p: nom, point: titreV, source: srcV };
             if (v.n === 'o' && ['er', 'ebc', 'pprt'].includes(v.cle)) { vigOrange.push(lib); lignesVO.push(ligneV); }
             else if (v.n === 'j' && ['za', 'zn', 'cc'].includes(v.cle)) { vigJaune.push(lib); lignesVJ.push(ligneV); }
           }
@@ -395,6 +399,11 @@ export default async function handler(req, res) {
         const partTxt = (o) => (o.etat === 'totalite' ? 'en totalité'
           : o.etat === 'partie' ? `en partie, environ ${o.part} % de la surface`
           : o.etat === 'limite' ? 'en limite, moins de 1 % de la surface' : 'part non mesurée');
+        // 02/01/2027 : année sur quatre chiffres (la source donne « 15/10/25 ») ; nom d'aérodrome lisible (« T. BLAGNAC »)
+        const dateLongue = (s) => String(s).replace(/^(\d{2}\/\d{2}\/)(\d{2})$/, '$120$2');
+        const AERO = { 'T. BLAGNAC': 'Toulouse-Blagnac' };
+        const nomAero = (s) => { const b = String(s || '').trim(); if (!b) return 'aérodrome'; if (AERO[b.toUpperCase()]) return AERO[b.toUpperCase()];
+          return b === b.toUpperCase() ? b.toLowerCase().replace(/(^|[\s'’.-])([a-zà-ÿ])/g, (m, x, y) => x + y.toUpperCase()) : b; };
         // 02/01/2027 (piste 1) : le plafond est DIT, comme pour le relevé d'urbanisme et les autorisations.
         const resteP = parc.total - pcl.length;
         const limiteP = resteP > 0 ? `relevé limité aux ${pcl.length} premières parcelles, ${resteP} restant à examiner` : '';
@@ -407,9 +416,9 @@ export default async function handler(req, res) {
             if (!s || s.statut !== 'ok') { muet.push(nom); continue; }
             if (s.debroussaillement === null || s.bruit === null) muet.push(nom);
             const o = s.debroussaillement;
-            if (o && o.concerne) old.push(nom + ' (' + partTxt(o) + (o.zonage_approuve_le ? ', zonage approuvé le ' + o.zonage_approuve_le : '') + ')');
+            if (o && o.concerne) old.push(nom + ' (' + partTxt(o) + (o.zonage_approuve_le ? ', zonage approuvé le ' + dateLongue(o.zonage_approuve_le) : '') + ')');
             const parAero = {};
-            for (const z of (s.bruit || [])) (parAero[(z.aerodrome || 'aérodrome') + (z.plan_du ? ', plan du ' + new Date(z.plan_du).toLocaleDateString('fr-FR') : '')] ||= []).push('zone ' + (z.zone || '?') + ' ' + partTxt(z));
+            for (const z of (s.bruit || [])) (parAero[nomAero(z.aerodrome) + (z.plan_du ? ', plan du ' + new Date(z.plan_du).toLocaleDateString('fr-FR') : '')] ||= []).push('zone ' + (z.zone || '?') + ' ' + partTxt(z));
             for (const [a, zs] of Object.entries(parAero)) peb.push(nom + ' (' + a + ' : ' + zs.join(' ; ') + ')');
           }
           const courtP = (l) => l.slice(0, 8).join(' ; ') + (l.length > 8 ? ` ; et ${l.length - 8} autre(s)` : '');
@@ -530,11 +539,16 @@ export default async function handler(req, res) {
     // auditée. Un arrêté crée une OBLIGATION DE DIAGNOSTIC, pas une
     // difficulté : il alimente la liste des diagnostics attendus, le voyant
     // reste jaune et passe au canard à réception du dossier de diagnostics.
+    // 02/01/2027 — ERREUR CORRIGÉE (vue par JFD) : dans XYLO, « partiel » veut dire COMMUNE CLASSÉE en entier par un
+    // arrêté (« total » : tout le département) ; seul « zonage » veut dire une partie de la commune. MARTEAU écrivait
+    // « zonage partiel de la commune » pour toute commune classée. « avenir » (arrêté non encore en vigueur) et
+    // « verifier » sont dits à part, jamais comptés comme « aucun arrêté ».
     // Zonage partiel ou XYLO injoignable : la phrase le dit. ADEME (DPE)
     // n'est pas encore branchée.
     {
       const communes = communesXylo;
-      const nomC = (c) => (c.nom ? c.nom + ' (' + c.insee + ')' : c.insee);
+      // nom seul ; le numéro de département n'est ajouté qu'aux communes homonymes du dossier
+      const nomC = (c) => (!c.nom ? c.insee : c.nom + (communes.some((y) => y.insee !== c.insee && y.nom === c.nom) ? ' (' + (/^97/.test(c.insee) ? c.insee.slice(0, 3) : c.insee.slice(0, 2)) + ')' : ''));
       const liste = [];
       if (communes.length) {
         const xy = await promesseXyloCommunes;
@@ -542,33 +556,36 @@ export default async function handler(req, res) {
         if (!xy || !xy.communes) {
           poser('diag_arretes_non_verifie');
         } else {
-          const termites = [], merule = [], partiel = [], aucun = [];
+          const termites = [], merule = [], partiel = [], averifier = [], avenir = [], aucun = [];
           for (const c of communes) {
             const s = xy.communes[c.insee] || {};
             const date = (b) => (b && (b.date_arrete || b.date_effet))
-              ? ' — arrêté du ' + new Date(b.date_arrete || b.date_effet).toLocaleDateString('fr-FR') : '';
+              ? ', arrêté du ' + new Date(b.date_arrete || b.date_effet).toLocaleDateString('fr-FR', { timeZone: 'UTC' }) : '';
             let vise = false;
             for (const [cle, tab] of [['termite', termites], ['merule', merule]]) {
               const b = s[cle];
               if (!b) continue;
-              if (b.statut === 'zonage' || b.statut === 'partiel' || b.statut === 'verifier') {
-                partiel.push(nomC(c) + ' (' + (cle === 'termite' ? 'termites' : 'mérule') + ')'); vise = true;
-              } else if (b.classe) { tab.push(nomC(c) + date(b)); vise = true; }
+              const risque = cle === 'termite' ? 'termites' : 'mérule';
+              if (b.statut === 'zonage') { partiel.push(nomC(c) + ', ' + risque + date(b)); vise = true; }
+              else if (b.statut === 'verifier') { averifier.push(nomC(c) + ', ' + risque); vise = true; }
+              else if (b.statut === 'avenir') { avenir.push(nomC(c) + ', ' + risque + date(b)); vise = true; }
+              else if (b.classe) { tab.push(nomC(c) + date(b)); vise = true; }
             }
             if (!vise) aucun.push(nomC(c));
           }
           const court = (t) => t.slice(0, 6).join(' ; ') + (t.length > 6 ? ` ; et ${t.length - 6} autre(s) commune(s)` : '');
           if (termites.length) liste.push('état relatif à la présence de termites (' + court(termites) + ')');
           if (merule.length) liste.push("information de l'acquéreur sur le risque de mérule (" + court(merule) + ')');
-          if (partiel.length) liste.push('situation à vérifier sur l\'annexe de l\'arrêté, zonage partiel de la commune (' + court(partiel) + ')');
+          if (partiel.length) liste.push("situation de la parcelle à vérifier sur l'annexe de l'arrêté, une partie seulement de la commune étant classée (" + court(partiel) + ')');
+          if (avenir.length) liste.push("classement à venir, entrée en vigueur de l'arrêté à surveiller (" + court(avenir) + ')');
+          if (averifier.length) liste.push('situation non établie par la source, à vérifier en mairie ou en préfecture (' + court(averifier) + ')');
           // Phrase à part (arbitrage du 09/11/2026) : l'absence d'arrêté n'est
           // pas un diagnostic attendu, elle ne va plus dans la liste.
           if (aucun.length) {
-            poser('diag_arretes_aucun', {
-              communes: court(aucun),
-              est_visee: aucun.length > 1 ? "ne sont visées" : "n'est visée",
-              date: aujourdhui(),
-            });
+            const rel = xy.meta && xy.meta.moisson_cerema;
+            const visee = { communes: court(aucun), est_visee: aucun.length > 1 ? "ne sont visées" : "n'est visée" };
+            if (rel) poser('diag_arretes_aucun_releve', { ...visee, releve: new Date(rel).toLocaleDateString('fr-FR', { timeZone: 'UTC' }) });
+            else poser('diag_arretes_aucun', { ...visee, date: aujourdhui() });
           }
         }
       }
