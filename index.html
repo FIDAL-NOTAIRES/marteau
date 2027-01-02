@@ -849,6 +849,7 @@ accesVerifier();
     diag_dpe_muet: "The ADEME database contains no energy performance certificate (DPE) for this property. The client is asked whether a surveyor has already been instructed.",
     diag_liste: "Surveys required: {liste}.",
     diag_arretes_aucun: "Termites and dry rot: {communes} — not covered by any prefectoral order, checked on {date}.",
+    diag_arretes_aucun_releve: "Termites and dry rot: {communes} — not covered by any prefectoral order, according to the Cerema national map as recorded on {releve}.",
     diag_arretes_non_verifie: "Termites and dry rot: the position under prefectoral orders could not be checked, as the orders database did not respond; it will be checked at the next update of the file.",
     diag_canard: "The technical survey file has been received and examined, with no anomaly affecting the transaction.",
     diag_carmin: "The surveys received reveal an anomaly requiring prior treatment — {precision}.",
@@ -1126,7 +1127,9 @@ accesVerifier();
     // échelle graphique et légende
     const m = Math.pow(10, Math.floor(Math.log10(b.largeurM / 5))), pas = [1, 2, 5].map((k) => k * m).filter((v) => v <= b.largeurM / 4).pop() || m;
     const px = pas / b.largeurM * CARTE.L;
-    cx.fillStyle = 'rgba(255,255,255,.88)'; cx.fillRect(16, CARTE.H - 30 - 26 * lignes.length - 46, Math.max(px + 40, 380), 30 + 26 * lignes.length + 46);
+    cx.font = '15px Segoe UI, Arial, sans-serif';
+    const largeL = Math.max(px + 110, 380, ...lignes.map(([, txt]) => 60 + cx.measureText(txt).width));   // 02/01/2027 : le texte débordait du cadre
+    cx.fillStyle = 'rgba(255,255,255,.88)'; cx.fillRect(16, CARTE.H - 30 - 26 * lignes.length - 46, Math.min(largeL, CARTE.L - 32), 30 + 26 * lignes.length + 46);
     cx.fillStyle = '#0F2238'; cx.fillRect(30, CARTE.H - 46, px, 6);
     cx.font = '15px Segoe UI, Arial, sans-serif'; cx.textAlign = 'left'; cx.textBaseline = 'alphabetic';
     cx.fillText(pas >= 1000 ? pas / 1000 + ' km' : pas + ' m', 30 + px + 8, CARTE.H - 38);
@@ -1242,9 +1245,9 @@ accesVerifier();
             legende = [['#33838B', LL('Pleine propriété', 'Full ownership')], ['#FF982D', LL('Autre droit', 'Other right') + (codes ? ' — ' + codes.slice(0, 60) : '')]];
           } else if (fam === '6') {
             const geom = { type: 'Polygon', coordinates: [[[b.lonMin, b.latMin], [b.lonMax, b.latMin], [b.lonMax, b.latMax], [b.lonMin, b.latMax], [b.lonMin, b.latMin]]] };
-            let zones = [];
+            let zones = [], zonesMuettes = false;
             try { zones = ((await jsonRelaye('https://apicarto.ign.fr/api/gpu/zone-urba?' + new URLSearchParams({ geom: JSON.stringify(geom), _limit: '500' }))).features) || []; }
-            catch (e) { out.erreurs.push('zonage du PLU indisponible pour ' + c.nom); }
+            catch (e) { zonesMuettes = true; out.erreurs.push('zonage du PLU indisponible pour ' + c.nom); }
             const vus = new Map();
             zones.forEach((z) => { const pr = z.properties || {}, ty = String(pr.typezone || '').toUpperCase().replace(/[^A-Z]/g, ''), coul = ZONES_PLU[ty.startsWith('AU') ? 'AU' : ty.charAt(0)] || '#BFC6CE';
               vus.set(ty.startsWith('AU') ? 'AU' : ty.charAt(0) || '?', coul);
@@ -1252,18 +1255,24 @@ accesVerifier();
             dessinerParcelles(cx, b, c.parcelles.map((p) => ({ g: geo[p.ref], trait: '#A01040' })), { epaisseur: 3 });
             const LIB = { U: LL('Zones urbaines (U)', 'Urban zones (U)'), AU: LL('Zones à urbaniser (AU)', 'Future development zones (AU)'), A: LL('Zones agricoles (A)', 'Agricultural zones (A)'), N: LL('Zones naturelles (N)', 'Natural zones (N)') };
             legende = [...vus].map(([k, coul]) => [coul, LIB[k] || LL('Autre zone', 'Other zone')]).concat([['#A01040', LL('Parcelles du périmètre', 'Plots in scope')]]);
-            if (!zones.length) legende.unshift(['#BFC6CE', LL('Aucun zonage publié au Géoportail de l’urbanisme sur ce cadrage', 'No zoning published on the Géoportail de l’urbanisme for this frame')]);
+            if (!zones.length) legende.unshift(['#BFC6CE', zonesMuettes ? LL('Zonage non obtenu : la source n’a pas répondu, carte non concluante', 'Zoning not obtained: the source did not respond, map not conclusive') : LL('Aucun zonage publié au Géoportail de l’urbanisme sur ce cadrage', 'No zoning published on the Géoportail de l’urbanisme for this frame')]);
           } else if (fam === '8') {
             const ppr = await image(wms(WMS_RISQUES, COUCHES_PPR, b, true)).catch(() => null);
-            if (ppr) cx.drawImage(ppr, 0, 0, CARTE.L, CARTE.H); else out.erreurs.push('zonages Géorisques indisponibles pour ' + c.nom);
+            // 02/01/2027 (JFD) : une carte sans la couche des risques ne dit rien et peut tromper → pas de carte, une phrase unique
+            if (!ppr) { (out.sansRisques ||= []).push(c.nom); continue; }
+            cx.drawImage(ppr, 0, 0, CARTE.L, CARTE.H);
             dessinerParcelles(cx, b, c.parcelles.map((p) => ({ g: geo[p.ref], trait: '#0F2238' })), { epaisseur: 3 });
             legende = [['#0F2238', LL('Parcelles du périmètre', 'Plots in scope')], ['#E8747C', LL('Zonages réglementaires PPR (inondation, submersion, mouvement de terrain, feu, minier, technologique) selon Géorisques', 'PPR regulatory zones (flood, coastal flooding, ground movement, wildfire, mining, industrial) per Géorisques')]];
-            if (!ppr) legende.push(['#BFC6CE', LL('Couche Géorisques non obtenue : carte non concluante', 'Géorisques layer not obtained: map not conclusive')]);
           }
           cartouche(cx, b, legende);
           out.parFamille[fam].push({ titre: f.titre + ' — ' + c.nom, data: await exporter(cv), l: CARTE.L, h: CARTE.H });
         } catch (e) { out.erreurs.push(f.titre + ' — ' + c.nom + ' : ' + e.message); }
       }
+    }
+    if (out.sansRisques) {
+      const tousMuets = !(out.parFamille[8] || []).length, noms = out.sansRisques.slice(0, 10).join(' ; ') + (out.sansRisques.length > 10 ? ' ; …' : '');
+      out.absentes[8] = LL('Zonages réglementaires des plans de prévention des risques : Géorisques n’a pas répondu lors de la fabrication du rapport' + (tousMuets ? '' : ' pour ' + noms) + '. Aucune carte n’est donc reproduite' + (tousMuets ? '' : ' pour ces secteurs') + ', ce qui ne vaut pas absence de risque ; le rapport est à produire de nouveau lorsque la source répondra.',
+        'Regulatory zones of risk prevention plans: Géorisques did not respond when the report was produced' + (tousMuets ? '' : ' for ' + noms) + '. No map is therefore reproduced' + (tousMuets ? '' : ' for these areas') + ', which does not mean that there is no risk; the report is to be produced again once the source responds.');
     }
     // F7 : une carte des communes (XYLO)
     try {
@@ -1279,11 +1288,29 @@ accesVerifier();
         if (fond) { cx.globalAlpha = 0.6; cx.drawImage(fond, 0, 0, CARTE.L, CARTE.H); cx.globalAlpha = 1; }
         const X = D.xylo;
         const etat = (k) => { if (!X) return 'gris'; const s = X[k] || {}; let v = 'canard';
-          for (const cle of ['termite', 'merule']) { const x = s[cle]; if (!x) continue; if (['zonage', 'partiel', 'verifier'].includes(x.statut)) v = v === 'orange' ? v : 'jaune'; else if (x.classe) v = 'orange'; }
+          // 02/01/2027 : « partiel » dans XYLO = commune classée en entier (orange) ; seul « zonage » = une partie de la commune
+          for (const cle of ['termite', 'merule']) { const x = s[cle]; if (!x) continue; if (['zonage', 'verifier', 'avenir'].includes(x.statut)) v = v === 'orange' ? v : 'jaune'; else if (x.classe) v = 'orange'; }
           return v; };
         const C = { canard: '#33838B', jaune: '#FFE764', orange: '#FF982D', gris: '#BFC6CE' };
-        dessinerParcelles(cx, b, contours.map((c) => ({ g: c.g, trait: '#0F2238', fond: C[etat(c.k)], etiquette: contours.length <= 25 ? c.nom : null })), { opacite: 0.5, epaisseur: 1.4 });
-        cartouche(cx, b, X ? [['#FF982D', LL('Commune visée par un arrêté (termites ou mérule)', 'Municipality covered by an order (termites or dry rot)')], ['#FFE764', LL('Zonage partiel ou à vérifier', 'Partial zoning or to be checked')], ['#33838B', LL('Aucun arrêté', 'No order')]] : [['#BFC6CE', LL('XYLO injoignable : situation non vérifiée', 'XYLO unreachable: position not checked')]]);
+        // 02/01/2027 (JFD) : sur un périmètre dispersé, une commune ne fait que quelques pixels et son nom la cachait →
+        // pastille de la couleur de la commune, nom posé à côté, à une place libre (à défaut, pas de nom).
+        const XC = (lon) => (lon - b.lonMin) / (b.lonMax - b.lonMin) * CARTE.L, YC = (lat) => (b.latMax - lat) / (b.latMax - b.latMin) * CARTE.H;
+        const px7 = contours.map((c) => { const e = etendue([c.g]); return { nom: c.nom, coul: C[etat(c.k)], x: XC((e.lonMin + e.lonMax) / 2), y: YC((e.latMin + e.latMax) / 2), cote: Math.max(XC(e.lonMax) - XC(e.lonMin), YC(e.latMin) - YC(e.latMax)) }; });
+        const petite = (k) => px7[k].cote < 60;
+        dessinerParcelles(cx, b, contours.map((c, k) => ({ g: c.g, trait: '#0F2238', fond: C[etat(c.k)], etiquette: contours.length <= 25 && !petite(k) ? c.nom : null })), { opacite: 0.5, epaisseur: 1.4 });
+        const RP = 11, pris = px7.filter((q, k) => petite(k)).map((q) => [q.x - RP - 2, q.y - RP - 2, q.x + RP + 2, q.y + RP + 2]);
+        pris.push([0, CARTE.H - 170, 480, CARTE.H]);   // la légende
+        px7.forEach((q, k) => { if (!petite(k)) return;
+          cx.beginPath(); cx.arc(q.x, q.y, RP, 0, 2 * Math.PI); cx.fillStyle = q.coul; cx.fill(); cx.lineWidth = 2.5; cx.strokeStyle = '#0F2238'; cx.stroke(); });
+        cx.font = 'bold 19px Segoe UI, Arial, sans-serif'; cx.textBaseline = 'middle'; cx.textAlign = 'left';
+        if (contours.length <= 25) px7.forEach((q, k) => { if (!petite(k)) return;
+          const l = cx.measureText(q.nom).width, h = 24, ec = RP + 7;
+          const places = [[q.x + ec, q.y], [q.x - ec - l, q.y], [q.x - l / 2, q.y - ec - 10], [q.x - l / 2, q.y + ec + 10], [q.x + ec, q.y - 24], [q.x + ec, q.y + 24], [q.x - ec - l, q.y - 24], [q.x - ec - l, q.y + 24], [q.x + ec, q.y - 46], [q.x + ec, q.y + 46], [q.x - ec - l, q.y - 46], [q.x - ec - l, q.y + 46]];
+          const libre = places.find(([x, y]) => { const r = [x, y - h / 2, x + l, y + h / 2]; return r[0] > 4 && r[1] > 4 && r[2] < CARTE.L - 4 && r[3] < CARTE.H - 4 && !pris.some((z) => r[0] < z[2] && r[2] > z[0] && r[1] < z[3] && r[3] > z[1]); });
+          if (!libre) return;
+          const [x, y] = libre; pris.push([x, y - h / 2, x + l, y + h / 2]);
+          cx.lineWidth = 5; cx.strokeStyle = 'rgba(255,255,255,.95)'; cx.strokeText(q.nom, x, y); cx.fillStyle = '#0F2238'; cx.fillText(q.nom, x, y); });
+        cartouche(cx, b, X ? [['#FF982D', LL('Commune classée par arrêté (termites ou mérule)', 'Municipality classified by order (termites or dry rot)')], ['#FFE764', LL('Partie de la commune, classement à venir ou à vérifier', 'Part of the municipality, forthcoming or to be checked')], ['#33838B', LL('Aucun arrêté', 'No order')]] : [['#BFC6CE', LL('XYLO injoignable : situation non vérifiée', 'XYLO unreachable: position not checked')]]);
         out.parFamille[7] = [{ titre: LL('Arrêtés préfectoraux termites et mérule — communes du périmètre (XYLO)', 'Prefectoral termite and dry-rot orders — municipalities in scope (XYLO)'), data: await exporter(cv), l: CARTE.L, h: CARTE.H }];
       }
     } catch (e) { out.erreurs.push('carte des arrêtés : ' + e.message); }
@@ -1377,10 +1404,28 @@ accesVerifier();
     // textes venus de la base, rendus dans la langue du rapport
     const famLib = (f) => (EN ? FAM_EN[f.numero] || f.libelle : f.libelle) || '';
     const voyLib = (v) => (EN ? VOY_EN[v.voyant] || v.libelle : v.libelle) || '';
+    // 02/01/2027 (JFD) : les arrêtés termites et mérule ont leur propre intitulé (le même titre paraissait deux fois)
+    const INTITULE = {};
+    ['diag_arretes_aucun', 'diag_arretes_aucun_releve', 'diag_arretes_non_verifie'].forEach((c) => { INTITULE[c] = L('Arrêtés termites et mérule', 'Termite and dry-rot orders'); });
+    // 02/01/2027 : les précisions rédigées par l'analyse (toujours en français) passent en anglais par une table fixe
+    const PRECISIONS_EN = [
+      [/en partie, environ (\d+) % de la surface/g, 'in part, about $1% of the area'], [/en limite, moins de 1 % de la surface/g, 'at the edge, less than 1% of the area'],
+      [/en totalité/g, 'in full'], [/part non mesurée/g, 'proportion not measured'], [/zonage approuvé le/g, 'zoning approved on'], [/plan du (?=\d)/g, 'plan of '],
+      [/relevé limité aux (\d+) premières parcelles, (\d+) restant à examiner/g, 'record limited to the first $1 plots, $2 still to be examined'],
+      [/parcelle\(s\) non relevée\(s\) : /g, 'plot(s) not recorded: '], [/la source n'a pas répondu, actualiser le dossier/g, 'the source did not respond, update the file'],
+      [/état relatif à la présence de termites/g, 'termite survey (état relatif à la présence de termites)'], [/information de l'acquéreur sur le risque de mérule/g, 'information of the buyer on the dry-rot risk'],
+      [/situation de la parcelle à vérifier sur l'annexe de l'arrêté, une partie seulement de la commune étant classée/g, 'position of the plot to be checked against the schedule to the order, as only part of the municipality is classified'],
+      [/classement à venir, entrée en vigueur de l'arrêté à surveiller/g, 'forthcoming classification, entry into force of the order to be monitored'],
+      [/situation non établie par la source, à vérifier en mairie ou en préfecture/g, 'position not established by the source, to be checked with the town hall or the prefecture'],
+      [/autres diagnostics selon l'usage du bien, liste à venir/g, 'other surveys depending on the use of the property, list to follow'], [/liste à établir selon l'usage du bien/g, 'list to be drawn up depending on the use of the property'],
+      [/, arrêté du (?=\d)/g, ', order of '], [/, termites(?=[,;)]| ;|$)/g, ', termites'], [/, mérule(?=[,;)]| ;|$)/g, ', dry rot'],
+      [/et (\d+) autre\(s\)( commune\(s\))?/g, 'and $1 more'],
+    ];
+    const precEN = (c, s) => (/^(env_debroussaillement|env_bruit|env_parcelle_non_verifie|diag_)/.test(c) ? PRECISIONS_EN.reduce((x, [r, y]) => x.replace(r, y), s) : s);
     const voyTexte = (v) => {
       if (!EN || !PHRASES_EN[v.code] || !v.precisions) return v.texte || '';
       const pr = v.precisions || {};
-      return PHRASES_EN[v.code].replace(/\{(\w+)\}/g, (m, k) => (pr[k] != null && pr[k] !== '' ? String(pr[k]) : '[' + k + ']'));
+      return PHRASES_EN[v.code].replace(/\{(\w+)\}/g, (m, k) => (pr[k] != null && pr[k] !== '' ? precEN(v.code, String(pr[k])) : '[' + k + ']'));
     };
     const pieceLib = (x) => (EN ? PIECE_EN[x.libelle] || x.libelle : x.libelle) || '—';
     const destLib = (x) => (x.destinataire_type ? ((EN ? DEST_EN : DESTINATAIRE)[x.destinataire_type] || String(x.destinataire_type).replace(/_/g, ' ')) : '—');
@@ -1478,11 +1523,17 @@ accesVerifier();
       contenu.push(p([t('SIREN ' + (doss.siren || '—') + (parc.total ? ' · ' + (EN ? pl(parc.total, 'plot', 'plots') + ' in ' + pl(parc.communes, 'municipality', 'municipalities') : nombre(parc.total) + (Number(parc.total) > 1 ? ' parcelles sur ' : ' parcelle sur ') + nombre(parc.communes) + (Number(parc.communes) > 1 ? ' communes' : ' commune')) : ''), { size: 20, color: GRIS_BLEU, brut: true })], { after: 420 + AIR }));
       contenu.push(new Table({ width: { size: UTILE, type: WidthType.DXA }, columnWidths: [Math.floor(UTILE / 2), UTILE - Math.floor(UTILE / 2)], rows: lignesFiche }));
       contenu.push(p('', { after: 200 }));
+      // 02/01/2027 (JFD) : tant que des éléments restent à obtenir (voyants jaunes, même compte que l'Executive summary), l'encadré
+      // est ocre et le dit ; le vert n'est rendu que si rien ne manque.
+      const aObtenir = familles.reduce((s, f) => s + (f.voyants || []).filter((v) => v.couleur === 'jaune').length, 0);
+      const enEtat = EN ? 'Report prepared on the basis of the documents received: ' + pl(aObtenir, 'item remains', 'items remain') + ' to be obtained.'
+        : 'Rapport établi en l’état des pièces reçues : ' + pl(aObtenir, 'élément reste', 'éléments restent') + ' à obtenir.';
       // état du rapport : encadré ocre (provisoire) ou vert amande (aucune réserve ouverte), texte bleu nuit — charte, code des documents
       contenu.push(new Table({ width: { size: UTILE, type: WidthType.DXA }, columnWidths: [UTILE], rows: [new TableRow({ cantSplit: true, children: [new TableCell({
-        width: { size: UTILE, type: WidthType.DXA }, borders: aucunB, shading: { type: ShadingType.CLEAR, fill: provisoire ? OCRE : '82AA98', color: 'auto' }, margins: { top: 150, bottom: 150, left: 220, right: 220 },
+        width: { size: UTILE, type: WidthType.DXA }, borders: aucunB, shading: { type: ShadingType.CLEAR, fill: provisoire || aObtenir ? OCRE : '82AA98', color: 'auto' }, margins: { top: 150, bottom: 150, left: 220, right: 220 },
         children: [provisoire
           ? p([t(L('RAPPORT PROVISOIRE', 'DRAFT REPORT'), { bold: true, size: 21, color: COUL.nuit, brut: true }), t(EN ? ' — ' + pl(ouvertes.length, 'reservation', 'reservations') + ' still open. It does not constitute a final opinion.' : ' — ' + ouvertes.length + ' réserve(s) encore ouverte(s). Il ne vaut pas avis définitif.', { size: 20, color: COUL.nuit })], { after: 0 })
+          : aObtenir ? p([t(enEtat, { bold: true, size: 20, color: COUL.nuit, brut: true })], { after: 0 })
           : p([t(L('Aucune réserve ouverte : rapport susceptible de version définitive, après relecture et signature de l’associé.', 'No reservation open: the report may be issued in final form after review and signature by the partner.'), { bold: true, size: 20, color: COUL.nuit })], { after: 0 })],
       })] })] }));
       contenu.push(p([t(L('Les constats ci-dessous sont établis à partir des bases publiques (cadastre et fichiers fonciers, BODACC, registre national des entreprises, filiation cadastrale) et des pièces reçues à la date du rapport. Ils ne se substituent pas à l’examen des titres par le notaire.',
@@ -1651,7 +1702,7 @@ accesVerifier();
     TABLEAUX.zone_vigilance_info = TABLEAUX.zone_vigilance;
     const rendreVoyant = (v) => {
       // intitulé du constat : barre de la couleur du voyant (le carré de couleur ne sort pas dans le PDF, police sans ce signe)
-      corps.push(p([t(voyLib(v), { bold: true, size: 21, color: COUL.nuit })], { before: 200, after: 70, keepNext: true, indent: { left: options.format === 'pdf' ? 200 : 300 },
+      corps.push(p([t(INTITULE[v.code] || voyLib(v), { bold: true, size: 21, color: COUL.nuit })], { before: 200, after: 70, keepNext: true, indent: { left: options.format === 'pdf' ? 200 : 300 },
         border: { left: trait(COUL[v.couleur] || COUL.gris, 36, 6) } }));
       const pr = v.precisions || {}, texte = voyTexte(v), det = pr.detail != null ? String(pr.detail) : '';
       const k = det ? texte.indexOf(det) : -1;
